@@ -5,6 +5,17 @@ All notable changes to **OpenShellMenu** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/).
 
+## [0.1.4] - 2026-12-24
+
+### 性能优化 / Performance
+- **彻底消除主线程每帧磁盘 I/O**：移除图标渲染路径中的高频 `is_file()` 系统调用，改为后台启动扫描时一次性校验失效缓存，悬停、滚动与切换标签更跟手。
+- **首帧零阻塞启动**：移除 `OpenShellMenuApp::new()` 在首帧显示前的同步全量注册表遍历（`Blocked` / 经典动词 / `ShellNew`），统一交由后台线程异步加载且避免重复读取。
+- **保存与回滚快照异步化**：将「保存并应用」与「备份回滚」中的 `HKCU` 快照抓取移至后台线程，点击操作即时响应。
+
+### 改进 / Changed
+- **自动检查更新改为最多每 7 天一次**：在 `config.json` 中持久化 `last_update_check_ts`，7 天内启动不再拉起后台检查进程或发起网络请求；「设置」里的手动「检查更新」仍随时可用。
+- **四语言 README 全面换装真机实拍截图**：移除 SVG 示意稿，替换为 5 张 150% HiDPI Windows 11 实机界面截图。
+
 ## [0.1.3] - 2026-12-24
 
 ### 新增 / Added
