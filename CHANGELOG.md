@@ -5,6 +5,16 @@ All notable changes to **OpenShellMenu** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/).
 
+## [0.1.3] - 2026-12-24
+
+### 新增 / Added
+- **版本号展示与检查更新**：顶部标题栏新增当前版本标识（点击直达「设置」）；启动扫描完成后后台静默检查 GitHub 最新版本，发现新版本时在标题栏显示轻量提醒胶囊。
+- **「设置」弹窗内置更新卡片与抗限流双通道**：支持手动「检查更新」、查看新版本更新说明预览与一键跳转下载安装包/发行页；当 `api.github.com` 在共享代理 IP 下触发匿名限流时，自动降级到免限流的 `github.com/.../releases/latest` JSON 通道。
+
+### 改进 / Changed
+- **备份删除与清空全部加入二次确认**：在备份弹窗点击单条「删除」或顶部「清空全部」时，改为原位展开「取消」与红色「确认删除 / 确认清空 (N)」防误触操作，关闭弹窗或切换操作时自动重置确认状态。
+- **自动发布版本更新说明**：升级 `.github/workflows/release.yml`，发版时自动提取 `CHANGELOG.md` 对应版本说明与下载指引写入 GitHub Release。
+
 ## [0.1.2] - 2026-12-24
 
 ### 改进 / Changed
