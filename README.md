@@ -15,7 +15,9 @@
 [![Unsafe](https://img.shields.io/badge/main%20crate-forbid(unsafe)-2E7D32)](#架构设计)
 [![License](https://img.shields.io/badge/license-MITNC--1.0-blue)](LICENSE)
 
-[**快速下载**](https://github.com/pandaJS404/OpenShellMenu/releases/latest) · [**界面预览**](#界面预览) · [**架构设计**](#架构设计) · [**本地构建**](#本地构建与测试) · [**English**](README.en.md)
+[**简体中文**](README.md) · [**繁體中文**](README.zh-TW.md) · [**English**](README.en.md) · [**日本語**](README.ja.md)
+
+[**快速下载**](https://github.com/pandaJS404/OpenShellMenu/releases/latest) · [**界面预览**](#界面预览) · [**架构设计**](#架构设计) · [**本地构建**](#本地构建与测试)
 
 </div>
 
