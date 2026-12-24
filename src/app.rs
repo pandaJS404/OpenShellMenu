@@ -86,6 +86,13 @@ enum InputTarget {
     AddCustomExt,
 }
 
+/// Two-step inline confirmation target for destructive backup deletion actions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PendingBackupDelete {
+    One(String),
+    All,
+}
+
 /// Root GPUI view state for OpenShellMenu.
 pub struct OpenShellMenuApp {
     config: AppConfig,
@@ -95,6 +102,7 @@ pub struct OpenShellMenuApp {
     backups: Vec<BackupEntry>,
     backups_loaded: bool,
     backups_loading: bool,
+    pending_backup_delete: Option<PendingBackupDelete>,
     current_mru_snapshots: Vec<OpenWithListSnapshot>,
     original_mru_snapshots: Vec<OpenWithListSnapshot>,
     cached_blocked_plan: Vec<blocked_reg::BlockedChange>,
@@ -295,6 +303,7 @@ impl OpenShellMenuApp {
             backups: Vec::new(),
             backups_loaded: false,
             backups_loading: false,
+            pending_backup_delete: None,
             current_mru_snapshots: Vec::new(),
             original_mru_snapshots: Vec::new(),
             cached_blocked_plan: Vec::new(),
@@ -1208,6 +1217,7 @@ impl OpenShellMenuApp {
                         self.active_drawer == ActiveDrawer::Backups,
                         palette,
                         cx.listener(|this, _, _, cx| {
+                            this.pending_backup_delete = None;
                             this.active_drawer = if this.active_drawer == ActiveDrawer::Backups {
                                 ActiveDrawer::None
                             } else {
@@ -3673,40 +3683,60 @@ impl OpenShellMenuApp {
                 let mut container = div().flex().flex_col().gap(px(10.0));
 
                 if !self.backups_loading && !self.backups.is_empty() {
+                    let total_baks = self.backups.len();
                     let count_label = if is_zh {
-                        format!("共 {} 份备份（按时间倒序）", self.backups.len())
+                        format!("共 {total_baks} 份备份（按时间倒序）")
                     } else {
-                        format!("{} snapshots (newest first)", self.backups.len())
+                        format!("{total_baks} snapshots (newest first)")
                     };
                     let clear_label = if is_zh { "清空全部" } else { "Clear all" };
-                    container = container.child(
+                    let cancel_label = if is_zh { "取消" } else { "Cancel" };
+                    let confirm_clear_label = if is_zh {
+                        format!("确认清空 ({total_baks})")
+                    } else {
+                        format!("Confirm clear ({total_baks})")
+                    };
+                    let confirming_all =
+                        self.pending_backup_delete == Some(PendingBackupDelete::All);
+                    let header_action = if confirming_all {
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .px(px(4.0))
+                            .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(palette.text_muted))
-                                    .child(count_label),
-                            )
-                            .child(
-                                div()
-                                    .id("clear-all-backups")
-                                    .px(px(10.0))
+                                    .id("cancel-clear-all-backups")
+                                    .px(px(9.0))
                                     .py(px(4.0))
                                     .rounded(px(6.0))
                                     .border_1()
                                     .border_color(rgb(palette.border))
                                     .text_size(px(12.0))
-                                    .text_color(rgb(palette.danger))
+                                    .text_color(rgb(palette.text_primary))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(rgb(palette.bg_surface_hover)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pending_backup_delete = None;
+                                        cx.notify();
+                                    }))
+                                    .child(cancel_label),
+                            )
+                            .child(
+                                div()
+                                    .id("confirm-clear-all-backups")
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(palette.danger))
+                                    .text_size(px(12.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.on_accent))
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if this.is_applying {
                                             return;
                                         }
+                                        this.pending_backup_delete = None;
                                         let backup_dir = backup::default_backup_dir();
                                         let is_zh = this.config.language == Language::ZhCn;
                                         cx.spawn(async move |this, cx| {
@@ -3739,9 +3769,46 @@ impl OpenShellMenuApp {
                                             });
                                         })
                                         .detach();
+                                        cx.notify();
                                     }))
-                                    .child(clear_label),
-                            ),
+                                    .child(confirm_clear_label),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("clear-all-backups")
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(rgb(palette.border))
+                            .text_size(px(12.0))
+                            .text_color(rgb(palette.danger))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette.bg_surface_hover)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.is_applying {
+                                    return;
+                                }
+                                this.pending_backup_delete = Some(PendingBackupDelete::All);
+                                cx.notify();
+                            }))
+                            .child(clear_label)
+                            .into_any_element()
+                    };
+                    container = container.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(palette.text_muted))
+                                    .child(count_label),
+                            )
+                            .child(header_action),
                     );
                 }
 
@@ -3797,6 +3864,11 @@ impl OpenShellMenuApp {
                             "Legacy"
                         };
                         let del_label = if is_zh { "删除" } else { "Delete" };
+                        let cancel_label = if is_zh { "取消" } else { "Cancel" };
+                        let confirm_del_label = if is_zh { "确认删除" } else { "Confirm" };
+                        let confirming_this = self.pending_backup_delete.as_ref()
+                            == Some(&PendingBackupDelete::One(entry_id.clone()));
+                        let entry_id_for_arm = entry_id.clone();
 
                         bak_group = bak_group.child(
                             self.cell_row(palette, idx + 1 < count)
@@ -3845,24 +3917,26 @@ impl OpenShellMenuApp {
                                         .items_center()
                                         .gap(px(6.0))
                                         .flex_none()
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "restore-bak-{idx}"
-                                                )))
-                                                .px(px(11.0))
-                                                .py(px(5.0))
-                                                .rounded(px(6.0))
-                                                .bg(rgb(palette.accent))
-                                                .text_color(rgb(palette.on_accent))
-                                                .text_size(px(12.5))
-                                                .font_weight(gpui::FontWeight::MEDIUM)
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if this.is_applying {
-                                                        return;
-                                                    }
-                                                    let snap_dir = snap_dir.clone();
+                                        .when(!confirming_this, |el| {
+                                            el.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "restore-bak-{idx}"
+                                                    )))
+                                                    .px(px(11.0))
+                                                    .py(px(5.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(rgb(palette.accent))
+                                                    .text_color(rgb(palette.on_accent))
+                                                    .text_size(px(12.5))
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if this.is_applying {
+                                                            return;
+                                                        }
+                                                        this.pending_backup_delete = None;
+                                                        let snap_dir = snap_dir.clone();
                                                     let backup_dir = backup::default_backup_dir();
                                                     let hkcu_snap =
                                                         openwith_reg::capture_hkcu_snapshot(
@@ -4106,71 +4180,138 @@ impl OpenShellMenuApp {
                                                     cx.notify();
                                                 }))
                                                 .child(t.btn_restore),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "delete-bak-{idx}"
-                                                )))
-                                                .px(px(10.0))
-                                                .py(px(5.0))
-                                                .rounded(px(6.0))
-                                                .border_1()
-                                                .border_color(rgb(palette.border))
-                                                .text_color(rgb(palette.danger))
-                                                .text_size(px(12.5))
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(rgb(palette.bg_surface_hover)))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if this.is_applying {
-                                                        return;
-                                                    }
-                                                    let backup_dir = backup::default_backup_dir();
-                                                    let id = entry_id.clone();
-                                                    let is_zh =
-                                                        this.config.language == Language::ZhCn;
-                                                    cx.spawn(async move |this, cx| {
-                                                        let res = cx
-                                                            .background_executor()
-                                                            .spawn(async move {
-                                                                backup::delete_backup(
-                                                                    &backup_dir,
-                                                                    &id,
-                                                                )
-                                                                .map_err(|e| e.to_string())?;
-                                                                Ok::<_, String>(
-                                                                    backup::list_backups(
-                                                                        &backup_dir,
-                                                                    )
-                                                                    .unwrap_or_default(),
-                                                                )
-                                                            })
-                                                            .await;
-                                                        let _ = this.update(cx, |app, cx| {
-                                                            match res {
-                                                                Ok(list) => {
-                                                                    app.backups = list;
-                                                                    app.backups_loaded = true;
-                                                                    app.show_toast(
-                                                                        if is_zh {
-                                                                            "已删除该备份"
-                                                                        } else {
-                                                                            "Backup deleted"
-                                                                        },
-                                                                        cx,
-                                                                    );
-                                                                }
-                                                                Err(err) => {
-                                                                    app.show_error_toast(err, cx);
-                                                                }
-                                                            }
-                                                            cx.notify();
-                                                        });
+                                            )
+                                        })
+                                        .when(confirming_this, |el| {
+                                            el.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "cancel-del-bak-{idx}"
+                                                    )))
+                                                    .px(px(9.0))
+                                                    .py(px(5.0))
+                                                    .rounded(px(6.0))
+                                                    .border_1()
+                                                    .border_color(rgb(palette.border))
+                                                    .text_color(rgb(palette.text_primary))
+                                                    .text_size(px(12.5))
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(rgb(palette.bg_surface_hover))
                                                     })
-                                                    .detach();
-                                                }))
-                                                .child(del_label),
-                                        ),
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.pending_backup_delete = None;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(cancel_label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "confirm-del-bak-{idx}"
+                                                    )))
+                                                    .px(px(10.0))
+                                                    .py(px(5.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(rgb(palette.danger))
+                                                    .text_color(rgb(palette.on_accent))
+                                                    .text_size(px(12.5))
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            if this.is_applying {
+                                                                return;
+                                                            }
+                                                            this.pending_backup_delete = None;
+                                                            let backup_dir =
+                                                                backup::default_backup_dir();
+                                                            let id = entry_id.clone();
+                                                            let is_zh = this.config.language
+                                                                == Language::ZhCn;
+                                                            cx.spawn(async move |this, cx| {
+                                                                let res = cx
+                                                                    .background_executor()
+                                                                    .spawn(async move {
+                                                                        backup::delete_backup(
+                                                                            &backup_dir,
+                                                                            &id,
+                                                                        )
+                                                                        .map_err(|e| {
+                                                                            e.to_string()
+                                                                        })?;
+                                                                        Ok::<_, String>(
+                                                                            backup::list_backups(
+                                                                                &backup_dir,
+                                                                            )
+                                                                            .unwrap_or_default(),
+                                                                        )
+                                                                    })
+                                                                    .await;
+                                                                let _ = this.update(cx, |app, cx| {
+                                                                    match res {
+                                                                        Ok(list) => {
+                                                                            app.backups = list;
+                                                                            app.backups_loaded =
+                                                                                true;
+                                                                            app.show_toast(
+                                                                                if is_zh {
+                                                                                    "已删除该备份"
+                                                                                } else {
+                                                                                    "Backup deleted"
+                                                                                },
+                                                                                cx,
+                                                                            );
+                                                                        }
+                                                                        Err(err) => {
+                                                                            app.show_error_toast(
+                                                                                err, cx,
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                    cx.notify();
+                                                                });
+                                                            })
+                                                            .detach();
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                    .child(confirm_del_label),
+                                            )
+                                        })
+                                        .when(!confirming_this, |el| {
+                                            el.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "delete-bak-{idx}"
+                                                    )))
+                                                    .px(px(10.0))
+                                                    .py(px(5.0))
+                                                    .rounded(px(6.0))
+                                                    .border_1()
+                                                    .border_color(rgb(palette.border))
+                                                    .text_color(rgb(palette.danger))
+                                                    .text_size(px(12.5))
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(rgb(palette.bg_surface_hover))
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            if this.is_applying {
+                                                                return;
+                                                            }
+                                                            this.pending_backup_delete = Some(
+                                                                PendingBackupDelete::One(
+                                                                    entry_id_for_arm.clone(),
+                                                                ),
+                                                            );
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                    .child(del_label),
+                                            )
+                                        }),
                                 ),
                         );
                     }
@@ -4327,6 +4468,7 @@ impl OpenShellMenuApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.pending_backup_delete = None;
                     this.active_drawer = ActiveDrawer::None;
                     cx.notify();
                 }),
@@ -4380,6 +4522,7 @@ impl OpenShellMenuApp {
                                     .text_color(rgb(palette.text_primary))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pending_backup_delete = None;
                                         this.active_drawer = ActiveDrawer::None;
                                         cx.notify();
                                     }))
