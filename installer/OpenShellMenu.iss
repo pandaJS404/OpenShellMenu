@@ -4,7 +4,7 @@
 
 #define MyAppName "OpenShellMenu"
 #ifndef MyAppVersion
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.1.1"
 #endif
 #define MyAppPublisher "pandaJS404"
 #define MyAppURL "https://github.com/pandaJS404/OpenShellMenu"

@@ -5,6 +5,17 @@ All notable changes to **OpenShellMenu** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/).
 
+## [0.1.1] - 2026-12-24
+
+### 修复 / Fixed
+- **移除 Release 版黑色控制台窗口**：主程序 `src/main.rs` 启用 `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`，验证 PE 子系统为 `WINDOWS_GUI (2)`。
+- **修复云端 CI 纯净环境测试失败**：将本机特定软件断言移至可选环境变量 `OSM_STRICT_LOCAL_APPS=1`，移除 `Cargo.toml` 冗余 `homepage` 警告。
+
+### 改进 / Changed
+- **安装向导默认简体中文与桌面图标**：内置官方 `ChineseSimplified.isl`（UTF-8 BOM），设置 `ShowLanguageDialog=no` 与 `LanguageDetectionMethod=none`，默认勾选「创建桌面快捷方式(&D)」，并通过 `runasoriginaluser` 确保安装后以普通用户权限启动。
+- **清理构建脚本并补齐版本信息**：移除 `build.rs` 中废弃的 `engine/` 复制逻辑，写入 Windows PE `ProductName` / `FileDescription` / `CompanyName`。
+- **完善多语言文档**：新增 `README.zh-TW.md` 与 `README.ja.md`，并升级 `README.en.md` 与 `README.md` 为完整四语言版本。
+
 ## [0.1.0] - 2026-12-24
 
 ### 新增 / Added
