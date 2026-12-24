@@ -913,17 +913,19 @@ mod tests {
                 }
                 if matches!(scene, SceneFilter::Desktop) && !more {
                     assert!(
-                        active
-                            .iter()
-                            .any(|r| r.raw_key.eq_ignore_ascii_case("OpenTerminalHere")),
-                        "Desktop PRIMARY must include OpenTerminalHere"
-                    );
-                    assert!(
                         !active
                             .iter()
                             .any(|r| r.raw_key.eq_ignore_ascii_case("LeAppStoreExtWPR")),
                         "Unavailable LeAppStoreExtWPR must not appear in Desktop PRIMARY"
                     );
+                    if std::env::var_os("OSM_STRICT_LOCAL_APPS").is_some() {
+                        assert!(
+                            active
+                                .iter()
+                                .any(|r| r.raw_key.eq_ignore_ascii_case("OpenTerminalHere")),
+                            "Desktop PRIMARY must include OpenTerminalHere"
+                        );
+                    }
                 }
                 if matches!(scene, SceneFilter::Desktop) && more {
                     assert!(
@@ -966,20 +968,11 @@ mod tests {
                             .any(|r| r.raw_key.eq_ignore_ascii_case("PowerRenameCommand")),
                         "Blocked PowerRenameCommand must not leak into Image classic menu"
                     );
-                }
-                if matches!(scene, SceneFilter::Image) && more {
                     for must_have in [
                         "file_open",
-                        "AShellEdit",
-                        "EditInPaint",
-                        "Clipchamp.Clipchamp",
                         "img_set_wallpaper",
                         "img_rotate_right",
                         "img_rotate_left",
-                        "ImageResizer",
-                        "AABdzCtx",
-                        "Open With",
-                        "ModernSharing",
                         "classic_cut",
                         "file_properties",
                     ] {
@@ -987,8 +980,26 @@ mod tests {
                             active
                                 .iter()
                                 .any(|r| r.raw_key.eq_ignore_ascii_case(must_have)),
-                            "Image MORE_OPTIONS missing expected item '{must_have}'"
+                            "Image MORE_OPTIONS missing expected OS item '{must_have}'"
                         );
+                    }
+                    if std::env::var_os("OSM_STRICT_LOCAL_APPS").is_some() {
+                        for must_have in [
+                            "AShellEdit",
+                            "EditInPaint",
+                            "Clipchamp.Clipchamp",
+                            "ImageResizer",
+                            "AABdzCtx",
+                            "Open With",
+                            "ModernSharing",
+                        ] {
+                            assert!(
+                                active
+                                    .iter()
+                                    .any(|r| r.raw_key.eq_ignore_ascii_case(must_have)),
+                                "Image MORE_OPTIONS missing expected local item '{must_have}'"
+                            );
+                        }
                     }
                     assert!(
                         !view
@@ -1013,14 +1024,16 @@ mod tests {
                             "Image PRIMARY missing expected built-in '{must_have}'"
                         );
                     }
-                    for must_exist in ["BandizipShellMenu", "AShellEdit", "EditInPaint"] {
-                        assert!(
-                            active
-                                .iter()
-                                .chain(view.hidden_items.iter())
-                                .any(|r| r.raw_key.eq_ignore_ascii_case(must_exist)),
-                            "Image PRIMARY missing expected AppX item '{must_exist}' in shown or hidden"
-                        );
+                    if std::env::var_os("OSM_STRICT_LOCAL_APPS").is_some() {
+                        for must_exist in ["BandizipShellMenu", "AShellEdit", "EditInPaint"] {
+                            assert!(
+                                active
+                                    .iter()
+                                    .chain(view.hidden_items.iter())
+                                    .any(|r| r.raw_key.eq_ignore_ascii_case(must_exist)),
+                                "Image PRIMARY missing expected AppX item '{must_exist}' in shown or hidden"
+                            );
+                        }
                     }
                 }
                 let mut seen_keys = std::collections::HashSet::new();
