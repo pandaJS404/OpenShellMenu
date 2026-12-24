@@ -1,6 +1,6 @@
 [package]
 name = "osm-probe"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 authors = ["pandaJS404", "OpenShellMenu Contributors"]
 description = "Isolated out-of-process Windows Shell & COM runtime visibility probe helper for OpenShellMenu."

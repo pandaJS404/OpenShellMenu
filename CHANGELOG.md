@@ -5,6 +5,15 @@ All notable changes to **OpenShellMenu** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/).
 
+## [0.1.2] - 2026-12-24
+
+### 改进 / Changed
+- **「打开方式」按扩展名分组筛选**：在「文件」「图片」多格式场景中展开「打开方式」时，不再将所有扩展名平铺混为一长串，改为紧凑的扩展名标签栏（默认定位 `.docx` / `.jpg`），一次只展示并编辑单个格式；顶部标签显示 `N 种格式`，搜索时仍支持跨格式检索。
+- **「文件」与「图片」扩展名彻底拆分**：图片扩展名（`.png` / `.jpg` / `.jpeg` / `.webp` / `.bmp` / `.gif` 等）归属「图片」标签，不再混入「文件」标签重复计数。
+
+### 修复 / Fixed
+- **过滤 Windows 实际不显示的 `OpenWithList` 历史残留**：`osm-probe.exe` 新增 `--open-with` 模式，通过 Windows 原生 `SHAssocEnumHandlers(..., ASSOC_FILTER_RECOMMENDED)` 实时核验各扩展名真正生效的推荐应用，自动过滤已被系统屏蔽或失效的残留记录（如 `.docx` 中的 `chrome.exe`、`SuggestAssist.exe` 等），并自动获取系统本地化应用名称；启动与重新扫描时同步清理旧配置中失效的显示项，同时严格保留用户已隐藏的项目以便随时恢复。
+
 ## [0.1.1] - 2026-12-24
 
 ### 修复 / Fixed

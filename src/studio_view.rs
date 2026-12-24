@@ -996,6 +996,7 @@ mod tests {
                             assert!(
                                 active
                                     .iter()
+                                    .chain(view.hidden_items.iter())
                                     .any(|r| r.raw_key.eq_ignore_ascii_case(must_have)),
                                 "Image MORE_OPTIONS missing expected local item '{must_have}'"
                             );

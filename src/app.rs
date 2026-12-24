@@ -116,6 +116,7 @@ pub struct OpenShellMenuApp {
     preview_show_dynamic: bool,
     preview_show_system_hidden: bool,
     preview_expanded_submenus: HashSet<String>,
+    open_with_selected_ext: Option<String>,
     is_loading: bool,
     is_applying: bool,
     config_path: PathBuf,
@@ -315,12 +316,14 @@ impl OpenShellMenuApp {
             preview_show_dynamic: false,
             preview_show_system_hidden: false,
             preview_expanded_submenus: HashSet::new(),
+            open_with_selected_ext: None,
             is_loading: true,
             is_applying: false,
             config_path,
         };
 
         let startup_exts = collect_open_with_exts(&app.config.custom_extensions);
+        let startup_exts_sync = startup_exts.clone();
         let startup_custom_exts = app.config.custom_extensions.clone();
         cx.spawn(async move |this, cx| {
             let loaded = cx
@@ -467,9 +470,10 @@ impl OpenShellMenuApp {
                 if config.open_with_items.is_empty() {
                     config.open_with_items = scan.open_with_items;
                 } else {
-                    scanner::merge_open_with_entries(
+                    scanner::sync_open_with_entries(
                         &mut config.open_with_items,
                         scan.open_with_items,
+                        &startup_exts_sync,
                     );
                 }
                 state.is_demo_data = scan.is_demo_data;
@@ -830,6 +834,7 @@ impl OpenShellMenuApp {
         }
         self.is_loading = true;
         let rescan_exts = collect_open_with_exts(&self.config.custom_extensions);
+        let rescan_exts_sync = rescan_exts.clone();
         let rescan_custom_exts = self.config.custom_extensions.clone();
         cx.spawn(async move |this, cx| {
             let (scan, current_mru, hkcu_blocked, classic_snap, shell_new_snap) = cx
@@ -899,9 +904,10 @@ impl OpenShellMenuApp {
                     }
                     scanner::merge_menu_item(&mut state.config.items, fresh);
                 }
-                scanner::merge_open_with_entries(
+                scanner::sync_open_with_entries(
                     &mut state.config.open_with_items,
                     scan.open_with_items,
+                    &rescan_exts_sync,
                 );
                 state
                     .config
@@ -1675,6 +1681,44 @@ impl OpenShellMenuApp {
         .cloned()
         .collect();
 
+        // Group filtered OpenWith entries by extension for compact per-format switching.
+        let mut ow_ext_counts: std::collections::BTreeMap<String, (usize, usize)> =
+            std::collections::BTreeMap::new();
+        for entry in &filtered_ow {
+            let ext_key = entry.extension.trim().to_ascii_lowercase();
+            let slot = ow_ext_counts.entry(ext_key).or_insert((0, 0));
+            slot.1 += 1;
+            if entry.visibility != MenuVisibility::Hide {
+                slot.0 += 1;
+            }
+        }
+        let ow_ext_groups: Vec<(String, usize, usize)> = ow_ext_counts
+            .into_iter()
+            .map(|(ext, (shown, total))| (ext, shown, total))
+            .collect();
+        let ow_is_multi_ext = !matches!(self.active_scene, SceneFilter::CustomExt(_))
+            && ow_ext_groups.len() > 1
+            && self.search_query.trim().is_empty();
+        let ow_active_ext: Option<String> = if ow_is_multi_ext {
+            self.open_with_selected_ext
+                .as_ref()
+                .filter(|sel| ow_ext_groups.iter().any(|(e, _, _)| e == *sel))
+                .cloned()
+                .or_else(|| {
+                    let preferred: &[&str] = match self.active_scene {
+                        SceneFilter::Image => &[".jpg", ".png", ".jpeg", ".webp"],
+                        _ => &[".docx", ".pdf", ".txt", ".xlsx", ".zip"],
+                    };
+                    preferred
+                        .iter()
+                        .find(|&&p| ow_ext_groups.iter().any(|(e, _, _)| e == p))
+                        .map(|&p| p.to_string())
+                })
+                .or_else(|| ow_ext_groups.first().map(|(e, _, _)| e.clone()))
+        } else {
+            None
+        };
+
         // Refined Studio Colors (Arke / Win11 aesthetic)
         let canvas_bg = if is_dark {
             rgb(0x0011_1214)
@@ -1989,15 +2033,24 @@ impl OpenShellMenuApp {
                                 )
                             })
                             .when(has_ow_sub, |r| {
-                                let total_ow = filtered_ow.len();
-                                let shown_ow = filtered_ow
-                                    .iter()
-                                    .filter(|e| e.visibility != MenuVisibility::Hide)
-                                    .count();
-                                let label = if shown_ow < total_ow {
-                                    format!("{shown_ow}/{total_ow}")
+                                let label = if ow_is_multi_ext {
+                                    let n = ow_ext_groups.len();
+                                    if self.config.language == Language::ZhCn {
+                                        format!("{n} 种格式")
+                                    } else {
+                                        format!("{n} types")
+                                    }
                                 } else {
-                                    format!("{shown_ow}")
+                                    let total_ow = filtered_ow.len();
+                                    let shown_ow = filtered_ow
+                                        .iter()
+                                        .filter(|e| e.visibility != MenuVisibility::Hide)
+                                        .count();
+                                    if shown_ow < total_ow {
+                                        format!("{shown_ow}/{total_ow}")
+                                    } else {
+                                        format!("{shown_ow}")
+                                    }
                                 };
                                 r.child(
                                     div()
@@ -2132,20 +2185,113 @@ impl OpenShellMenuApp {
                         .rounded(px(8.0))
                         .bg(sub_bg);
                     if has_ow_sub {
-                        let show_ext_badge =
-                            !matches!(self.active_scene, SceneFilter::CustomExt(_));
-                        let mut ordered_ow = filtered_ow.clone();
+                        if ow_is_multi_ext {
+                            let mut chip_bar = div()
+                                .w_full()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(5.0))
+                                .pb(px(7.0))
+                                .mb(px(3.0))
+                                .border_b_1()
+                                .border_color(divider_col);
+                            for (ext, shown, total) in &ow_ext_groups {
+                                let is_sel = ow_active_ext.as_deref() == Some(ext.as_str());
+                                let chip_ext = ext.clone();
+                                let has_hidden = shown < total;
+                                let count_txt = if has_hidden {
+                                    format!("{shown}/{total}")
+                                } else {
+                                    format!("{total}")
+                                };
+                                let chip_bg = if is_sel {
+                                    rgba((palette.accent << 8) | 0x1a)
+                                } else {
+                                    rgba(0x0000_0000)
+                                };
+                                let chip_border = if is_sel {
+                                    rgba((palette.accent << 8) | 0x66)
+                                } else {
+                                    card_border
+                                };
+                                chip_bar = chip_bar.child(
+                                    div()
+                                        .id(SharedString::from(format!("studio-ow-ext-chip-{ext}")))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(6.0))
+                                        .bg(chip_bg)
+                                        .border_1()
+                                        .border_color(chip_border)
+                                        .hover(move |s| s.bg(btn_hover_bg))
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.open_with_selected_ext =
+                                                    Some(chip_ext.clone());
+                                                cx.stop_propagation();
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .font_weight(if is_sel {
+                                                    gpui::FontWeight::SEMIBOLD
+                                                } else {
+                                                    gpui::FontWeight::NORMAL
+                                                })
+                                                .text_color(if is_sel {
+                                                    rgb(palette.accent)
+                                                } else {
+                                                    rgb(palette.text_primary)
+                                                })
+                                                .child(ext.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .text_color(if has_hidden || is_sel {
+                                                    rgb(palette.accent)
+                                                } else {
+                                                    rgb(palette.text_muted)
+                                                })
+                                                .child(count_txt),
+                                        ),
+                                );
+                            }
+                            sub_box = sub_box.child(chip_bar);
+                        }
+
+                        let show_ext_badge = !ow_is_multi_ext
+                            && !matches!(self.active_scene, SceneFilter::CustomExt(_))
+                            && ow_ext_groups.len() > 1;
+                        let mut ordered_ow: Vec<_> = filtered_ow
+                            .iter()
+                            .filter(|e| {
+                                ow_active_ext
+                                    .as_deref()
+                                    .is_none_or(|sel| e.extension.eq_ignore_ascii_case(sel))
+                            })
+                            .cloned()
+                            .collect();
                         ordered_ow.sort_by_key(|e| {
                             (
                                 e.visibility == MenuVisibility::Hide,
                                 e.extension.to_ascii_lowercase(),
-                                e.raw_name.to_ascii_lowercase(),
+                                scanner::friendly_open_with_display_name(e, self.config.language)
+                                    .to_ascii_lowercase(),
                             )
                         });
                         for entry in ordered_ow {
                             let oid = entry.id.clone();
-                            let name = scanner::friendly_open_with_name(
-                                &entry.raw_name,
+                            let name = scanner::friendly_open_with_display_name(
+                                &entry,
                                 self.config.language,
                             );
                             let mut probe = entry.clone();
@@ -3061,7 +3207,7 @@ impl OpenShellMenuApp {
                 for entry in filtered_ow {
                     let oid = entry.id.clone();
                     let name =
-                        scanner::friendly_open_with_name(&entry.raw_name, self.config.language);
+                        scanner::friendly_open_with_display_name(&entry, self.config.language);
                     let mut probe = entry.clone();
                     probe.visibility = MenuVisibility::Hide;
                     let is_prot = matches!(

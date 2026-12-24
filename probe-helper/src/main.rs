@@ -16,7 +16,7 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
-use windows::core::{GUID, HSTRING, Interface, PSTR, PCWSTR};
+use windows::core::{Interface, GUID, HSTRING, PCWSTR, PSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Com::{
@@ -28,9 +28,10 @@ use windows::Win32::System::Diagnostics::Debug::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, BHID_SFUIObject, CMF_EXPLORE, CMF_NORMAL, ECS_DISABLED, ECS_HIDDEN, GCS_VERBW,
-    IContextMenu, IExplorerCommand, IShellExtInit, IShellItem, IShellItemArray, ILCreateFromPathW,
-    ILFree, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem, SHGetDesktopFolder,
+    BHID_DataObject, BHID_SFUIObject, IAssocHandler, IContextMenu, IExplorerCommand,
+    ILCreateFromPathW, ILFree, IShellExtInit, IShellItem, IShellItemArray, SHAssocEnumHandlers,
+    SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem, SHGetDesktopFolder,
+    ASSOC_FILTER_RECOMMENDED, CMF_EXPLORE, CMF_NORMAL, ECS_DISABLED, ECS_HIDDEN, GCS_VERBW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemInfoW, HMENU, MENUITEMINFOW,
@@ -39,17 +40,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Minimal spec-valid 1x1 JPEG image bytes so Windows treats the sample target as a genuine JPEG.
 const MINIMAL_JPEG: &[u8] = &[
-    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00,
-    0x48, 0x00, 0x48, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02,
-    0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04,
-    0x05, 0x0A, 0x07, 0x07, 0x06, 0x08, 0x0C, 0x0A, 0x0C, 0x0C, 0x0B, 0x0A, 0x0B, 0x0B, 0x0D,
-    0x0E, 0x12, 0x10, 0x0D, 0x0E, 0x11, 0x0E, 0x0B, 0x0B, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14,
-    0x15, 0x15, 0x15, 0x0C, 0x0F, 0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xFF,
-    0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00,
-    0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x09, 0xFF, 0xC4, 0x00, 0x14, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08,
-    0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xD2, 0xCF, 0x20, 0xFF, 0xD9,
+    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48,
+    0x00, 0x48, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02, 0x02, 0x03,
+    0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04, 0x05, 0x0A, 0x07,
+    0x07, 0x06, 0x08, 0x0C, 0x0A, 0x0C, 0x0C, 0x0B, 0x0A, 0x0B, 0x0B, 0x0D, 0x0E, 0x12, 0x10, 0x0D,
+    0x0E, 0x11, 0x0E, 0x0B, 0x0B, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14, 0x15, 0x15, 0x15, 0x0C, 0x0F,
+    0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01,
+    0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xFF, 0xC4, 0x00, 0x14,
+    0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xD2, 0xCF, 0x20, 0xFF,
+    0xD9,
 ];
 
 fn escape_json(s: &str) -> String {
@@ -299,7 +300,9 @@ unsafe fn read_hmenu_rows(hmenu: HMENU, menu_iface: &IContextMenu, id_first: u32
             continue;
         }
         let len = (mii.cch as usize).min(text_buf.len());
-        let raw_title = String::from_utf16_lossy(&text_buf[..len]).trim().to_string();
+        let raw_title = String::from_utf16_lossy(&text_buf[..len])
+            .trim()
+            .to_string();
         if raw_title.is_empty() {
             continue;
         }
@@ -458,32 +461,29 @@ fn probe_explorer_command_json(clsid: &GUID, target_path: &str, is_background: b
     // returned buffers are released before exit.
     unsafe {
         let elevated = is_process_elevated();
-        let cmd: IExplorerCommand = match CoCreateInstance(
-            clsid,
-            None,
-            CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
-        ) {
-            Ok(c) => c,
-            Err(err) => {
-                // Only treat `0x80073D5A` (APPMODEL_ERROR_PACKAGE_UNAVAILABLE) and `0x80040154`
-                // (REGDB_E_CLASSNOTREG) as `hidden` when running at standard user (Medium IL)
-                // matching Explorer. Under an elevated Admin token, Windows blocks per-user
-                // PackagedCom activation, so report `unknown` to avoid hiding valid AppX items.
-                let code = err.code().0 as u32;
-                let state = if !elevated && matches!(code, 0x8007_3D5A | 0x8004_0154) {
-                    "hidden"
-                } else {
-                    "unknown"
-                };
-                return format_probe_json(
-                    state,
-                    None,
-                    &[],
-                    &[],
-                    &format!("CoCreateInstance failed (elevated={elevated}): {err}"),
-                );
-            }
-        };
+        let cmd: IExplorerCommand =
+            match CoCreateInstance(clsid, None, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER) {
+                Ok(c) => c,
+                Err(err) => {
+                    // Only treat `0x80073D5A` (APPMODEL_ERROR_PACKAGE_UNAVAILABLE) and `0x80040154`
+                    // (REGDB_E_CLASSNOTREG) as `hidden` when running at standard user (Medium IL)
+                    // matching Explorer. Under an elevated Admin token, Windows blocks per-user
+                    // PackagedCom activation, so report `unknown` to avoid hiding valid AppX items.
+                    let code = err.code().0 as u32;
+                    let state = if !elevated && matches!(code, 0x8007_3D5A | 0x8004_0154) {
+                        "hidden"
+                    } else {
+                        "unknown"
+                    };
+                    return format_probe_json(
+                        state,
+                        None,
+                        &[],
+                        &[],
+                        &format!("CoCreateInstance failed (elevated={elevated}): {err}"),
+                    );
+                }
+            };
 
         let path_h = HSTRING::from(target_path);
         let item: IShellItem = match SHCreateItemFromParsingName(&path_h, None) {
@@ -748,6 +748,76 @@ fn run_batch_scene(scene: &str, skip_menu_dump: bool) {
     }
 }
 
+/// Enumerates Windows's genuine recommended "Open with" handlers for each comma-separated
+/// extension via `SHAssocEnumHandlers(ext, ASSOC_FILTER_RECOMMENDED)` and prints one JSON
+/// line per extension.
+unsafe fn dump_open_with_handlers(exts_csv: &str) {
+    for raw_ext in exts_csv.split(',') {
+        let clean = raw_ext.trim().trim_start_matches('.').to_ascii_lowercase();
+        if clean.is_empty() {
+            continue;
+        }
+        let ext = format!(".{clean}");
+        let ext_h = HSTRING::from(&ext);
+        let mut entries_json: Vec<String> = Vec::new();
+        if let Ok(enumerator) =
+            SHAssocEnumHandlers(PCWSTR(ext_h.as_ptr()), ASSOC_FILTER_RECOMMENDED)
+        {
+            for _ in 0..64 {
+                let mut slots: [Option<IAssocHandler>; 1] = [None];
+                let mut fetched = 0u32;
+                let hr = enumerator.Next(&mut slots, Some(&mut fetched));
+                if hr.is_err() || fetched == 0 {
+                    break;
+                }
+                let Some(handler) = slots[0].take() else {
+                    break;
+                };
+                let name = match handler.GetName() {
+                    Ok(pw) if !pw.is_null() => {
+                        let s = pw.to_string().unwrap_or_default();
+                        CoTaskMemFree(Some(pw.0 as *const _));
+                        s
+                    }
+                    _ => String::new(),
+                };
+                let ui_name = match handler.GetUIName() {
+                    Ok(pw) if !pw.is_null() => {
+                        let s = pw.to_string().unwrap_or_default();
+                        CoTaskMemFree(Some(pw.0 as *const _));
+                        s
+                    }
+                    _ => String::new(),
+                };
+                if name.trim().is_empty() && ui_name.trim().is_empty() {
+                    continue;
+                }
+                let exe = if name.contains('!') {
+                    name.trim().to_string()
+                } else {
+                    std::path::Path::new(name.trim())
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(name.trim())
+                        .to_string()
+                };
+                entries_json.push(format!(
+                    "{{\"name\":\"{}\",\"exe\":\"{}\",\"ui_name\":\"{}\"}}",
+                    escape_json(name.trim()),
+                    escape_json(&exe),
+                    escape_json(ui_name.trim())
+                ));
+            }
+        }
+        println!(
+            "{{\"ext\":\"{}\",\"handlers\":[{}]}}",
+            escape_json(&ext),
+            entries_json.join(",")
+        );
+    }
+    let _ = io::stdout().flush();
+}
+
 fn main() {
     // Suppress Windows crash/error dialogs inside this isolated probe process.
     unsafe {
@@ -758,6 +828,7 @@ fn main() {
     let mut dump_menu = false;
     let mut batch_scene = false;
     let mut skip_menu_dump = false;
+    let mut open_with_exts = String::new();
     let mut kind = String::new();
     let mut clsid_str = String::new();
     let mut target_path = String::new();
@@ -773,6 +844,10 @@ fn main() {
             "--skip-menu" => {
                 skip_menu_dump = true;
                 i += 1;
+            }
+            "--open-with" if i + 1 < args.len() => {
+                open_with_exts = args[i + 1].clone();
+                i += 2;
             }
             "--batch-scene" if i + 1 < args.len() => {
                 batch_scene = true;
@@ -805,6 +880,12 @@ fn main() {
     unsafe {
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
             emit_probe_json("unknown", None, &[], &[], "CoInitializeEx failed");
+            return;
+        }
+
+        if !open_with_exts.trim().is_empty() {
+            dump_open_with_handlers(&open_with_exts);
+            CoUninitialize();
             return;
         }
 
