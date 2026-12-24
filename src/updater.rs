@@ -21,6 +21,19 @@ pub const LATEST_RELEASE_API_URL: &str =
 pub const LATEST_RELEASE_WEB_URL: &str =
     "https://github.com/pandaJS404/OpenShellMenu/releases/latest";
 
+/// Minimum interval (7 days, in seconds) between automatic background update checks.
+pub const AUTO_UPDATE_CHECK_INTERVAL_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// Returns `true` when an automatic background update check is due based on `last_checked_ts`
+/// (Unix seconds) and `now_ts` (Unix seconds). Manual checks bypass this throttle.
+#[must_use]
+pub const fn should_auto_check_update(last_checked_ts: Option<i64>, now_ts: i64) -> bool {
+    match last_checked_ts {
+        None => true,
+        Some(last) => now_ts.saturating_sub(last) >= AUTO_UPDATE_CHECK_INTERVAL_SECS,
+    }
+}
+
 const ALLOWED_URL_PREFIX: &str = "https://github.com/pandaJS404/OpenShellMenu/";
 
 /// Result of checking GitHub Releases against [`CURRENT_VERSION`].
@@ -364,6 +377,29 @@ mod tests {
             info.installer_url.as_deref(),
             Some("https://github.com/pandaJS404/OpenShellMenu/releases/download/v0.1.3/OpenShellMenu-v0.1.3-Setup-x64.exe")
         );
+    }
+
+    #[test]
+    fn auto_update_check_throttles_to_once_every_seven_days() {
+        use super::{should_auto_check_update, AUTO_UPDATE_CHECK_INTERVAL_SECS};
+
+        let t0 = 1_700_000_000i64;
+        assert!(should_auto_check_update(None, t0));
+        assert!(!should_auto_check_update(Some(t0), t0));
+        assert!(!should_auto_check_update(
+            Some(t0),
+            t0 + AUTO_UPDATE_CHECK_INTERVAL_SECS - 1
+        ));
+        assert!(should_auto_check_update(
+            Some(t0),
+            t0 + AUTO_UPDATE_CHECK_INTERVAL_SECS
+        ));
+        assert!(should_auto_check_update(
+            Some(t0),
+            t0 + AUTO_UPDATE_CHECK_INTERVAL_SECS + 86_400
+        ));
+        // Backward clock skew should not trigger repeated checks.
+        assert!(!should_auto_check_update(Some(t0 + 3600), t0));
     }
 
     #[test]

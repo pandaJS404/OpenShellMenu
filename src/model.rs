@@ -488,6 +488,9 @@ pub struct AppConfig {
     /// Active backend mode (defaults to native Windows 11 `HKCU` CLSID blocking).
     #[serde(default)]
     pub backend: MenuBackend,
+    /// Unix timestamp (seconds) of the last successful update check for 7-day auto-check throttling.
+    #[serde(default)]
+    pub last_update_check_ts: Option<i64>,
 }
 
 impl Default for AppConfig {
@@ -518,6 +521,7 @@ impl Default for AppConfig {
             custom_extensions: vec!["webp".to_string(), "psd".to_string()],
             engine_dir: None,
             backend: MenuBackend::NativeWin11,
+            last_update_check_ts: None,
         }
     }
 }

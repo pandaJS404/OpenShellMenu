@@ -222,16 +222,13 @@ fn render_menu_icon(
 ) -> AnyElement {
     let white_glyph_on_light = !is_dark && item.raw_key.eq_ignore_ascii_case("openprojectincodex");
     if !white_glyph_on_light {
-        if let Some(p) = item.icon_path.as_deref() {
-            let pb = PathBuf::from(p);
-            if pb.is_file() {
-                return img(pb)
-                    .w(px(16.0))
-                    .h(px(16.0))
-                    .flex_none()
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element();
-            }
+        if let Some(p) = item.icon_path.as_deref().filter(|s| !s.trim().is_empty()) {
+            return img(PathBuf::from(p))
+                .w(px(16.0))
+                .h(px(16.0))
+                .flex_none()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element();
         }
     }
     svg()
@@ -247,16 +244,13 @@ fn render_open_with_icon(
     entry: &openshellmenu::model::OpenWithEntry,
     fallback_color: gpui::Rgba,
 ) -> AnyElement {
-    if let Some(p) = entry.icon_path.as_deref() {
-        let pb = PathBuf::from(p);
-        if pb.is_file() {
-            return img(pb)
-                .w(px(15.0))
-                .h(px(15.0))
-                .flex_none()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element();
-        }
+    if let Some(p) = entry.icon_path.as_deref().filter(|s| !s.trim().is_empty()) {
+        return img(PathBuf::from(p))
+            .w(px(15.0))
+            .h(px(15.0))
+            .flex_none()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element();
     }
     svg()
         .path("assets/ic-file.svg")
@@ -303,9 +297,11 @@ impl OpenShellMenuApp {
         initial_config
             .items
             .retain(|i| i.id != "builtin_desktop_new_folder");
-        let initial_blocked = blocked_reg::read_hkcu_blocked();
-        let initial_classic = blocked_reg::read_classic_verb_snapshot();
-        let initial_shell_new = shell_new_reg::read_shell_new_snapshot();
+        // Keep the very first frame instant (zero synchronous registry walks on UI thread);
+        // the background startup task immediately loads real snapshots asynchronously.
+        let initial_blocked = std::collections::HashMap::new();
+        let initial_classic = blocked_reg::ClassicVerbSnapshot::default();
+        let initial_shell_new = shell_new_reg::ShellNewSnapshot::default();
 
         let app = Self {
             config: initial_config,
@@ -347,6 +343,18 @@ impl OpenShellMenuApp {
         let startup_exts = collect_open_with_exts(&app.config.custom_extensions);
         let startup_exts_sync = startup_exts.clone();
         let startup_custom_exts = app.config.custom_extensions.clone();
+        let cached_icon_paths: Vec<String> = app
+            .config
+            .items
+            .iter()
+            .filter_map(|i| i.icon_path.clone())
+            .chain(
+                app.config
+                    .open_with_items
+                    .iter()
+                    .filter_map(|e| e.icon_path.clone()),
+            )
+            .collect();
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -369,19 +377,45 @@ impl OpenShellMenuApp {
                     let hkcu_blocked = blocked_reg::read_hkcu_blocked();
                     let classic_snap = blocked_reg::read_classic_verb_snapshot();
                     let shell_new_snap = shell_new_reg::read_shell_new_snapshot();
+                    let missing_icons: HashSet<String> = cached_icon_paths
+                        .into_iter()
+                        .filter(|p| !std::path::Path::new(p).is_file())
+                        .collect();
                     (
                         scan,
                         current_mru,
                         hkcu_blocked,
                         classic_snap,
                         shell_new_snap,
+                        missing_icons,
                     )
                 })
                 .await;
 
             let _ = this.update(cx, |state, cx| {
-                let (scan, current_mru, hkcu_blocked, classic_snap, shell_new_snap) = loaded;
+                let (scan, current_mru, hkcu_blocked, classic_snap, shell_new_snap, missing_icons) =
+                    loaded;
                 let config = &mut state.config;
+                if !missing_icons.is_empty() {
+                    for it in &mut config.items {
+                        if it
+                            .icon_path
+                            .as_deref()
+                            .is_some_and(|p| missing_icons.contains(p))
+                        {
+                            it.icon_path = None;
+                        }
+                    }
+                    for ow in &mut config.open_with_items {
+                        if ow
+                            .icon_path
+                            .as_deref()
+                            .is_some_and(|p| missing_icons.contains(p))
+                        {
+                            ow.icon_path = None;
+                        }
+                    }
+                }
                 if config.items.is_empty() {
                     config.items = scan.main_items;
                 } else {
@@ -535,6 +569,14 @@ impl OpenShellMenuApp {
         if matches!(self.update_state, UpdateCheckState::Checking) {
             return;
         }
+        if silent
+            && !updater::should_auto_check_update(
+                self.config.last_update_check_ts,
+                chrono::Utc::now().timestamp(),
+            )
+        {
+            return;
+        }
         if !silent {
             self.update_state = UpdateCheckState::Checking;
             cx.notify();
@@ -552,12 +594,16 @@ impl OpenShellMenuApp {
                         let notice =
                             format!("{}v{}", t.update_available_prefix, info.latest_version);
                         app.update_state = UpdateCheckState::Available(info);
+                        app.config.last_update_check_ts = Some(chrono::Utc::now().timestamp());
+                        app.persist_config_async(cx);
                         if !silent {
                             app.show_toast(notice, cx);
                         }
                     }
                     Ok(info) => {
                         app.update_state = UpdateCheckState::UpToDate(info);
+                        app.config.last_update_check_ts = Some(chrono::Utc::now().timestamp());
+                        app.persist_config_async(cx);
                         if !silent {
                             app.show_toast(t.update_up_to_date, cx);
                         }
@@ -1048,7 +1094,6 @@ impl OpenShellMenuApp {
             return;
         }
         let backup_dir = backup::default_backup_dir();
-        let hkcu_snap = openwith_reg::capture_hkcu_snapshot(&self.config.open_with_items);
         let original_baseline = self.original_mru_snapshots.clone();
         let config_path = self.config_path.clone();
         let config_snapshot = self.config.clone();
@@ -1061,6 +1106,8 @@ impl OpenShellMenuApp {
                 .background_executor()
                 .spawn(async move {
                     let t = i18n::strings(lang);
+                    let hkcu_snap =
+                        openwith_reg::capture_hkcu_snapshot(&config_snapshot.open_with_items);
                     let current_mru = capture_mru_for_exts(&save_exts);
                     let mut merged_baseline = original_baseline;
                     openwith_reg::merge_mru_snapshots(&mut merged_baseline, &current_mru);
@@ -4051,24 +4098,23 @@ impl OpenShellMenuApp {
                                                         }
                                                         this.pending_backup_delete = None;
                                                         let snap_dir = snap_dir.clone();
-                                                    let backup_dir = backup::default_backup_dir();
-                                                    let hkcu_snap =
-                                                        openwith_reg::capture_hkcu_snapshot(
-                                                            &this.config.open_with_items,
-                                                        );
-                                                    let base_config = this.config.clone();
-                                                    let config_path = this.config_path.clone();
-                                                    let lang = this.config.language;
-                                                    this.is_applying = true;
+                                                        let backup_dir = backup::default_backup_dir();
+                                                        let base_config = this.config.clone();
+                                                        let config_path = this.config_path.clone();
+                                                        let lang = this.config.language;
+                                                        this.is_applying = true;
 
-                                                    let rollback_exts = collect_open_with_exts(
-                                                        &this.config.custom_extensions,
-                                                    );
-                                                    cx.spawn(async move |this, cx| {
-                                                        let outcome = cx
-                                                            .background_executor()
-                                                            .spawn(async move {
-                                                                let t = i18n::strings(lang);
+                                                        let rollback_exts = collect_open_with_exts(
+                                                            &this.config.custom_extensions,
+                                                        );
+                                                        cx.spawn(async move |this, cx| {
+                                                            let outcome = cx
+                                                                .background_executor()
+                                                                .spawn(async move {
+                                                                    let t = i18n::strings(lang);
+                                                                    let hkcu_snap = openwith_reg::capture_hkcu_snapshot(
+                                                                        &base_config.open_with_items,
+                                                                    );
                                                                 let restored =
                                                                     backup::restore_backup(&snap_dir)
                                                                         .map_err(|err| {
@@ -4566,10 +4612,17 @@ impl OpenShellMenuApp {
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(rgb(palette.text_muted))
-                                        .child(format!(
-                                            "OpenShellMenu v{}",
-                                            updater::CURRENT_VERSION
-                                        )),
+                                        .child(if self.config.language == Language::ZhCn {
+                                            format!(
+                                                "OpenShellMenu v{} · 自动检查最多每 7 天一次",
+                                                updater::CURRENT_VERSION
+                                            )
+                                        } else {
+                                            format!(
+                                                "OpenShellMenu v{} · Auto-check at most every 7 days",
+                                                updater::CURRENT_VERSION
+                                            )
+                                        }),
                                 ),
                         )
                         .child(
