@@ -307,6 +307,22 @@ pub struct UiStrings {
     pub section_desktop: &'static str,
     /// Tree section header for custom submenu groups.
     pub section_custom_groups: &'static str,
+    /// Settings row label for current app version.
+    pub setting_version: &'static str,
+    /// Button label to check for newer GitHub Releases.
+    pub btn_check_updates: &'static str,
+    /// Button label while update check is in flight.
+    pub btn_checking_updates: &'static str,
+    /// Button label to open the GitHub Releases web page.
+    pub btn_release_page: &'static str,
+    /// Button label to download the newer installer package.
+    pub btn_download_update: &'static str,
+    /// Status text when running the latest release.
+    pub update_up_to_date: &'static str,
+    /// Prefix shown before the latest version tag when an update is available.
+    pub update_available_prefix: &'static str,
+    /// Prefix shown when checking for updates fails.
+    pub update_check_failed_prefix: &'static str,
 }
 
 /// Returns the complete localized string table for the given language.
@@ -464,6 +480,14 @@ pub const fn strings(lang: Language) -> UiStrings {
             section_folders: "文件夹",
             section_desktop: "桌面空白",
             section_custom_groups: "自定义分组",
+            setting_version: "当前版本",
+            btn_check_updates: "检查更新",
+            btn_checking_updates: "检查中…",
+            btn_release_page: "发行页",
+            btn_download_update: "下载安装包",
+            update_up_to_date: "当前已是最新版本",
+            update_available_prefix: "发现新版本 ",
+            update_check_failed_prefix: "检查更新失败：",
         },
         Language::EnUs => UiStrings {
             app_title: "OpenShellMenu",
@@ -616,6 +640,14 @@ pub const fn strings(lang: Language) -> UiStrings {
             section_folders: "Folders",
             section_desktop: "Desktop",
             section_custom_groups: "Custom Groups",
+            setting_version: "Version",
+            btn_check_updates: "Check Updates",
+            btn_checking_updates: "Checking…",
+            btn_release_page: "Releases",
+            btn_download_update: "Download Setup",
+            update_up_to_date: "You are up to date",
+            update_available_prefix: "New version ",
+            update_check_failed_prefix: "Update check failed: ",
         },
     }
 }

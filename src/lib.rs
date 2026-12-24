@@ -17,3 +17,4 @@ pub mod scanner;
 pub mod shell_new_reg;
 pub mod studio_view;
 pub mod theme;
+pub mod updater;
