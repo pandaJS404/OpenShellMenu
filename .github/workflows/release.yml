@@ -76,7 +76,16 @@ jobs:
             choco install innosetup -y --no-progress | Out-Null
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          & $iscc "/DMyAppVersion=$ver" "installer\OpenShellMenu.iss"
+          $innoDir = Split-Path -Parent $iscc
+          $builtinZh = Join-Path $innoDir "Languages\ChineseSimplified.isl"
+          $zhArg = if (Test-Path -LiteralPath $builtinZh) {
+            "/DChineseIsl=compiler:Languages\ChineseSimplified.isl"
+          } else {
+            "/DChineseIsl=languages\ChineseSimplified.isl"
+          }
+          Write-Host "Using ISCC=$iscc | $zhArg"
+          & $iscc "/DMyAppVersion=$ver" $zhArg "installer\OpenShellMenu.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath "target/installer/OpenShellMenu-v$ver-Setup-x64.exe" -Destination "target/release-artifacts/" -Force
 
       - name: Generate SHA-256 checksums
@@ -96,8 +105,9 @@ jobs:
           path: target/release-artifacts/*
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.ver.outputs.tag }}
           generate_release_notes: true
           files: target/release-artifacts/*
