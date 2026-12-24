@@ -1,0 +1,6 @@
+max_width = 100
+# Nightly-only Google Rust Style Guide options (enable when using +nightly):
+# hex_literal_case = "Lower"
+# format_macro_matchers = true
+# imports_granularity = "Module"
+# group_imports = "StdExternalCrate"

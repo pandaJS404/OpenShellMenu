@@ -1,0 +1,12 @@
+# Rust / Cargo build artifacts
+/target/
+/probe-helper/target/
+
+# Root-level packaged executables and debug symbols
+/*.exe
+/*.pdb
+
+# Temporary and OS files
+*.tmp
+.DS_Store
+Thumbs.db

@@ -1,0 +1,244 @@
+//! Gemini dual-theme palette tokens and Liquid Glass UI v2 surface options for `imports/theme.nss`.
+
+use crate::model::{SurfaceEffect, ThemeMode};
+
+/// Resolved RGB/hex palette tokens shared by the GPUI interface and NSS theme exporter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemePalette {
+    /// Window canvas background color (`0xRRGGBB`).
+    pub bg_canvas: u32,
+    /// Primary elevated card/panel surface color.
+    pub bg_surface: u32,
+    /// Hover/secondary surface color.
+    pub bg_surface_hover: u32,
+    /// Subtle hairline border color.
+    pub border: u32,
+    /// Primary accent color.
+    pub accent: u32,
+    /// High-contrast foreground color used on solid `accent` button fills.
+    pub on_accent: u32,
+    /// Primary high-contrast foreground text color.
+    pub text_primary: u32,
+    /// Secondary muted foreground text color.
+    pub text_muted: u32,
+    /// Semantic warning/protected red foreground color.
+    pub danger: u32,
+    /// Semantic success/ready green foreground color.
+    pub success: u32,
+    /// Semantic pending/warning amber foreground color.
+    pub warning: u32,
+    /// Soft translucent fill opacity (0..=100) used by optional acrylic/glass previews.
+    pub glass_opacity_pct: u8,
+    /// Outer hairline alpha (0..=100) mirroring Liquid Glass UI v2 light/dark contrast rules.
+    pub glass_rim_alpha_pct: u8,
+    /// Blur radius (clamped to `[0, 32]`) for `imports/theme.nss` acrylic preview.
+    pub blur_radius: u8,
+}
+
+impl ThemePalette {
+    /// Returns the locked Gemini Dark Matte palette (`#131314` / `#1E1F20` / `#2F3133` / `#8AB4F8`).
+    #[must_use]
+    pub const fn dark_matte() -> Self {
+        Self {
+            bg_canvas: 0x131314,
+            bg_surface: 0x1e1f20,
+            bg_surface_hover: 0x2f3133,
+            border: 0x2f3133,
+            accent: 0x8ab4f8,
+            on_accent: 0x131314,
+            text_primary: 0xe3e3e3,
+            text_muted: 0x9aa0a6,
+            danger: 0xf28b82,
+            success: 0x81c995,
+            warning: 0xfbbc04,
+            glass_opacity_pct: 96,
+            glass_rim_alpha_pct: 20,
+            blur_radius: 0,
+        }
+    }
+
+    /// Returns the locked Light Minimal palette (`#F8F9FA` / `#FFFFFF` / `#DADCE0` / `#1A73E8`).
+    #[must_use]
+    pub const fn light_minimal() -> Self {
+        Self {
+            bg_canvas: 0xf8f9fa,
+            bg_surface: 0xffffff,
+            bg_surface_hover: 0xf1f3f4,
+            border: 0xdadce0,
+            accent: 0x1a73e8,
+            on_accent: 0xffffff,
+            text_primary: 0x1f2937,
+            text_muted: 0x4b5563,
+            danger: 0xc5221f,
+            success: 0x137333,
+            warning: 0xb06000,
+            glass_opacity_pct: 98,
+            glass_rim_alpha_pct: 85,
+            blur_radius: 0,
+        }
+    }
+
+    /// Resolves the active palette with optional surface effect overrides.
+    #[must_use]
+    pub const fn for_mode(mode: ThemeMode, effect: SurfaceEffect) -> Self {
+        let base = match mode {
+            ThemeMode::DarkMatte => Self::dark_matte(),
+            ThemeMode::LightMinimal => Self::light_minimal(),
+        };
+        match effect {
+            SurfaceEffect::Matte => base,
+            SurfaceEffect::Acrylic => Self {
+                glass_opacity_pct: match mode {
+                    ThemeMode::DarkMatte => 84,
+                    ThemeMode::LightMinimal => 86,
+                },
+                blur_radius: 16,
+                ..base
+            },
+            SurfaceEffect::LiquidGlass => Self {
+                glass_opacity_pct: match mode {
+                    ThemeMode::DarkMatte => 72,
+                    ThemeMode::LightMinimal => 78,
+                },
+                glass_rim_alpha_pct: match mode {
+                    ThemeMode::DarkMatte => 65,
+                    ThemeMode::LightMinimal => 95,
+                },
+                blur_radius: 22,
+                ..base
+            },
+        }
+    }
+}
+
+/// Formats a `0xRRGGBB` color as lowercase `#rrggbb`.
+#[must_use]
+pub fn format_hex(color: u32) -> String {
+    format!("#{:06x}", color & 0x00ff_ffff)
+}
+
+/// Generates Nilesoft Shell `imports/theme.nss` configuration block reflecting the chosen theme
+/// and optional `liquid-glass-ui-v2`-inspired acrylic/layered surface effect.
+#[must_use]
+pub fn render_theme_nss(mode: ThemeMode, effect: SurfaceEffect) -> String {
+    let palette = ThemePalette::for_mode(mode, effect);
+    let (effect_value, tint_opacity, border_opacity) = match effect {
+        SurfaceEffect::Matte => (0, 100, 100),
+        SurfaceEffect::Acrylic => (2, palette.glass_opacity_pct, 88),
+        SurfaceEffect::LiquidGlass => (3, palette.glass_opacity_pct, palette.glass_rim_alpha_pct),
+    };
+
+    // Guard blur radius within [0, 32] mirroring boundary-value safety rules.
+    let safe_blur = palette.blur_radius.min(32);
+
+    format!(
+        "// Generated by OpenShellMenu v0.1.0\n\
+         // Surface effect: {effect:?} (blur={safe_blur}px, tint={tint_opacity}%)\n\
+         theme\n\
+         {{\n\
+         \tname = \"modern\"\n\
+         \tdark = {}\n\
+         \tbackground\n\
+         \t{{\n\
+         \t\tcolor = {}\n\
+         \t\topacity = {tint_opacity}\n\
+         \t\teffect = {effect_value}\n\
+         \t}}\n\
+         \titem\n\
+         \t{{\n\
+         \t\topacity = 100\n\
+         \t\tradius = 5\n\
+         \t\ttext\n\
+         \t\t{{\n\
+         \t\t\tnormal = {}\n\
+         \t\t\tselect = {}\n\
+         \t\t\tnormal-disabled = {}\n\
+         \t\t\tselect-disabled = {}\n\
+         \t\t}}\n\
+         \t\tback\n\
+         \t\t{{\n\
+         \t\t\tselect = {}\n\
+         \t\t}}\n\
+         \t\tpadding\n\
+         \t\t{{\n\
+         \t\t\tleft = 10\n\
+         \t\t\ttop = 4\n\
+         \t\t\tright = 10\n\
+         \t\t\tbottom = 4\n\
+         \t\t}}\n\
+         \t}}\n\
+         \tborder\n\
+         \t{{\n\
+         \t\tenabled = true\n\
+         \t\tsize = 1\n\
+         \t\tcolor = {}\n\
+         \t\topacity = {border_opacity}\n\
+         \t\tradius = 8\n\
+         \t}}\n\
+         \tshadow\n\
+         \t{{\n\
+         \t\tenabled = true\n\
+         \t\tsize = {}\n\
+         \t\topacity = {}\n\
+         \t}}\n\
+         }}\n",
+        if mode == ThemeMode::DarkMatte {
+            "true"
+        } else {
+            "false"
+        },
+        format_hex(palette.bg_surface),
+        format_hex(palette.text_primary),
+        format_hex(palette.text_primary),
+        format_hex(palette.text_muted),
+        format_hex(palette.text_muted),
+        format_hex(palette.bg_surface_hover),
+        format_hex(palette.border),
+        match effect {
+            SurfaceEffect::Matte => 6,
+            SurfaceEffect::Acrylic => 8,
+            SurfaceEffect::LiquidGlass => 12,
+        },
+        match mode {
+            ThemeMode::DarkMatte => 42,
+            ThemeMode::LightMinimal => 16,
+        }
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_hex, render_theme_nss, ThemePalette};
+    use crate::model::{SurfaceEffect, ThemeMode};
+
+    #[test]
+    fn dark_matte_and_light_minimal_match_locked_hex_tokens() {
+        let dark = ThemePalette::dark_matte();
+        assert_eq!(format_hex(dark.bg_canvas), "#131314");
+        assert_eq!(format_hex(dark.bg_surface), "#1e1f20");
+        assert_eq!(format_hex(dark.bg_surface_hover), "#2f3133");
+        assert_eq!(format_hex(dark.accent), "#8ab4f8");
+        assert_eq!(format_hex(dark.success), "#81c995");
+        assert_eq!(format_hex(dark.warning), "#fbbc04");
+
+        let light = ThemePalette::light_minimal();
+        assert_eq!(format_hex(light.bg_canvas), "#f8f9fa");
+        assert_eq!(format_hex(light.bg_surface), "#ffffff");
+        assert_eq!(format_hex(light.border), "#dadce0");
+        assert_eq!(format_hex(light.accent), "#1a73e8");
+        assert_eq!(format_hex(light.success), "#137333");
+        assert_eq!(format_hex(light.warning), "#b06000");
+    }
+
+    #[test]
+    fn theme_nss_respects_matte_default_and_optional_liquid_glass() {
+        let matte = render_theme_nss(ThemeMode::DarkMatte, SurfaceEffect::Matte);
+        assert!(matte.contains("effect = 0"));
+        assert!(matte.contains("opacity = 100"));
+
+        let glass = render_theme_nss(ThemeMode::LightMinimal, SurfaceEffect::LiquidGlass);
+        assert!(glass.contains("effect = 3"));
+        assert!(glass.contains("opacity = 78"));
+        assert!(glass.contains("blur=22px"));
+    }
+}
