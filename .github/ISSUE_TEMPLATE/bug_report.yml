@@ -1,0 +1,56 @@
+name: Bug 报告 / Bug Report
+description: 反馈菜单读取偏差、隐藏/恢复异常或界面问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索是否已有类似 Issue。如需附带截图，请务必遮盖个人文件名与隐私路径。
+  - type: input
+    id: version
+    attributes:
+      label: OpenShellMenu 版本
+      placeholder: 例如 v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 11 版本
+      placeholder: 例如 Windows 11 24H2 (Build 26100)
+    validations:
+      required: true
+  - type: dropdown
+    id: scene
+    attributes:
+      label: 涉及场景
+      multiple: true
+      options:
+        - 桌面 (Desktop)
+        - 文件夹 (Folder)
+        - 文件 (File)
+        - 图片 (Image)
+        - 自定义扩展名 (+ .ext)
+        - 备份 / 回滚
+        - 设置 / 主题 / 其他
+  - type: dropdown
+    id: layer
+    attributes:
+      label: 菜单层级
+      options:
+        - 一级现代菜单
+        - 显示更多选项（经典菜单）
+        - 不适用 / 全部
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      placeholder: 请说明期望表现、实际表现及复现步骤
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 对比截图或 osm-probe 输出（可选）
+      placeholder: 可粘贴 `osm-probe.exe --dump-menu --scene image` 的脱敏输出

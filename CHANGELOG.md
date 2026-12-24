@@ -1,0 +1,21 @@
+# 更新日志 / Changelog
+
+All notable changes to **OpenShellMenu** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/).
+
+## [0.1.0] - 2026-12-24
+
+### 新增 / Added
+- **纯原生 Windows 11 右键菜单管理器**：基于 Rust + GPUI (`=0.3.0`) 构建，零 Explorer DLL 注入、零第三方 Hook 引擎，主程序严格 `#![forbid(unsafe_code)]`。
+- **隔离实时探测进程 `osm-probe.exe`**：独立子进程调用 `IContextMenu::QueryContextMenu`、`IShellExtInit`（完整 `IDataObject`）和 `IExplorerCommand::GetTitle/GetState`，按场景实时读取当前电脑的真实菜单、顺位与本地化名称，并支持单 CLSID 崩溃自动跳过续跑。
+- **全场景双卡片 Studio 预览**：覆盖 `桌面`、`文件夹`、`文件`、`图片` 及 `+ 自定义扩展名`（动态解析 ProgID 与 `OpenWithList`），支持一级现代菜单与「显示更多选项」经典菜单无缝切换。
+- **防误触交互与真实图标**：自动提取并缓存 Windows 应用图标，行右侧提供独立操作图标按钮；跨场景共享 CLSID 扩展自动显示 `N场景同步` 标签并在操作时提示同步影响范围。
+- **可逆原生管理能力**：
+  - `HKCU\...\Shell Extensions\Blocked`（免提权屏蔽/恢复 AppX 与 COM 扩展）
+  - 经典 `shell` 项按场景独立 `LegacyDisable`（恢复 `HKLM` 默认隐藏项时按需单次 UAC）
+  - 「新建」子菜单（`ShellNew` ↔ `ShellNew.osm_disabled` 可逆重命名）
+  - 「打开方式」子菜单（`OpenWithList` 真实 MRU 快照与精准还原）
+- **完整备份与回滚管理**：变更前自动生成含 `native_state.json` 与中/英文摘要的完整快照，支持本地时间倒序展示、一键回滚、单条删除与一键清空。
+- **外观与国际化**：启动自动跟随 Windows 深/浅色模式（Dark Matte / Light Minimal），支持中文 / English 双语切换与 JSON 配置导入导出。

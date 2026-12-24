@@ -1,30 +1,29 @@
-# OpenShellMenu v0.1.0 — Windows 实机验证清单
+# OpenShellMenu v0.1.0 — Windows 11 实机验收清单
 
-以下项目无法在无头 Linux 沙盒中完成真实系统级验证，需在 Windows 11 + Nilesoft Shell 实机上逐项确认：
+以下清单用于在 Windows 11 实机上逐项验证纯原生架构的全部功能：
 
-## 1. 注册表与 AppX 扫描 (`src/scanner.rs`)
-- [ ] 读取 `HKCR\*\shell` 与 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.png\OpenWithList`，确认无权限报错、无崩溃。
-- [ ] 核对常见项（打开、打开方式、AI 操作、Bandizip、PowerRename、Code、ViewRS、WorkBuddy、画图、截图工具、照片、商店项）的中文/英文友好名显示。
-- [ ] 确认联想应用商店注入项与 Microsoft Store 查询项显示为 `HKLM 受保护` 并附带红色原因说明。
+## 1. 启动权限与实时探测 (`src/main.rs` & `probe-helper/`)
+- [ ] 直接以**普通用户权限**双击 `OpenShellMenu.exe` 启动（不应主动弹出 UAC）。
+- [ ] 确认同目录存在 `osm-probe.exe`，启动后数秒内完成 `桌面` / `文件夹` / `文件` / `图片` 4 个场景的实时探测。
+- [ ] 确认界面首次启动自动跟随 Windows 深/浅色主题，无暗→亮闪烁。
 
-## 2. 安全 `HKCU` OpenWith 写入 (`src/openwith_reg.rs`)
-- [ ] 隐藏/恢复一个 `HKCU` 项（如 `SnippingTool.exe`），确认资源管理器右键「打开方式 →」实际生效且可一键恢复。
-- [ ] 验证整个流程前后 `HKLM` 无任何写入，且联想软件未被卸载。
+## 2. 场景与双层菜单准确性 (`src/scanner.rs` & `src/studio_view.rs`)
+- [ ] **桌面**：一级菜单含 `查看`、`排序方式`、`刷新`、`撤销`、`新建`、`显示设置`、`个性化` 及当前系统可见 AppX 扩展；「显示更多选项」无重复项。
+- [ ] **文件夹**：一级菜单与真实资源管理器一致；点击「显示更多选项」可见 `授予访问权限`（而非 `共享`），`重命名` 位于 `属性` 之前。
+- [ ] **文件 & 图片**：一级菜单可展开「打开方式 ›」直接编辑；「显示更多选项」可见 `共享`（而非 `授予访问权限`）、文件类型专属项（如 `ImageResizer`、第三方编辑器等）。
+- [ ] **`+` 自定义扩展名**：新增任意扩展名（如 `.psd`、`.docx`）后自动扫描 ProgID 与 `OpenWithList` 并执行实时探测。
 
-## 3. Nilesoft Shell 托管块与重启 (`src/nss_parser.rs` & `src/elevate.rs`)
-- [ ] 在原有 `shell.nss` 含自定义规则时点击「保存并应用」，确认 `// >>> OpenShellMenu BEGIN` ... `// <<< OpenShellMenu END` 之外的规则原样保留。
-- [ ] 验证 `Shift + 右键` 临时显示全部隐藏项开关生效。
-- [ ] 验证顶部 5 按钮（剪切/复制/重命名/共享/删除）单独隐藏/恢复生效。
-- [ ] 验证目标位于 `C:\Program Files\Nilesoft Shell\` 时按需触发 UAC 提权复制并正确调用 `shell.exe -restart`。
-- [ ] 在设置中开启「总是以管理员权限运行」后验证重新启动行为。
+## 3. 原生隐藏/恢复与跨场景范围提示 (`src/blocked_reg.rs` & `src/shell_new_reg.rs`)
+- [ ] **AppX / COM 扩展**：点击右侧图标隐藏/恢复后检查「差异预览」中 `HKCU\...\Shell Extensions\Blocked` 计划；跨场景共享 CLSID 项应显示「`N场景同步`」并在顶部 Toast 提示同步范围。
+- [ ] **经典 `shell` 项**：在「桌面」隐藏 `Git Bash` 等项后，确认不影响「文件夹」同名项。
+- [ ] **「新建」子菜单**：展开「新建 ›」隐藏/恢复某项后，仅在变更涉及 `HKLM` 时触发单次 UAC（可逆重命名 `ShellNew` ↔ `ShellNew.osm_disabled`）。
+- [ ] **「打开方式」子菜单**：隐藏/恢复 `HKCU` `OpenWithList` 条目并验证可精准还原。
 
-## 4. 备份与一键回滚 (`src/backup.rs`)
-- [ ] 检查 `%LOCALAPPDATA%\OpenShellMenu\backups\` 下是否生成 `shell.nss`、`hkcu_snapshot.json` 与 `meta.json`。
-- [ ] 在「备份与回滚」面板执行一键回滚，确认配置与 `.nss` 内容完整恢复。
+## 4. 备份、回滚与清理 (`src/backup.rs`)
+- [ ] 保存无变更时不产生重复空快照。
+- [ ] 存在真实变更时在 `%LOCALAPPDATA%\OpenShellMenu\backups\` 生成含 `native_state.json` 的完整快照。
+- [ ] 备份弹窗按本地时间倒序显示变更摘要，支持滚动浏览、「回滚」、「删除」单条与「清空全部」。
 
-## 5. GPUI 界面与视觉体验 (`src/app.rs` & `src/theme.rs`)
-- [ ] 深色哑光 (`#131314`/`#1E1F20`/`#2F3133`/`#8AB4F8`) 与浅色极简 (`#F8F9FA`/`#FFFFFF`/`#DADCE0`/`#1A73E8`) 对比度与可读性检查。
-- [ ] 切换外观材质（哑光 / 磨砂亚克力 / 液态玻璃层次感），检查 `imports/theme.nss` 参数预览。
-- [ ] 切换中文/英文、场景 Tab、状态筛选、固定宽三态按钮（显示/折叠/隐藏）无抖动。
-- [ ] Toast 提示自动消失与点击关闭。
-- [ ] Windows 任务栏/窗口图标 `assets/icon.ico` 透明底边缘清晰度。
+## 5. UI 交互与主题 (`src/app.rs` & `src/theme.rs`)
+- [ ] 切换深色哑光（Dark Matte）/ 浅色极简（Light Minimal）及中文 / English 双语显示正常。
+- [ ] JSON 导入导出可用，错误 JSON 提示明确且不破坏现有配置。

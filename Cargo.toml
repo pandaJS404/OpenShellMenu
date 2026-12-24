@@ -2,8 +2,13 @@
 name = "openshellmenu"
 version = "0.1.0"
 edition = "2021"
-authors = ["OpenShellMenu Contributors"]
-description = "Visual desktop configurator for Nilesoft Shell and Windows user-level OpenWith menus."
+authors = ["pandaJS404", "OpenShellMenu Contributors"]
+description = "Pure native Windows 11 context-menu manager built with Rust + GPUI. Zero Explorer DLL injection, live Shell API probing via isolated osm-probe helper."
+homepage = "https://github.com/pandaJS404/OpenShellMenu"
+repository = "https://github.com/pandaJS404/OpenShellMenu"
+readme = "README.md"
+keywords = ["windows11", "context-menu", "explorer", "gpui", "registry"]
+categories = ["os::windows-apis", "config", "gui"]
 license-file = "LICENSE"
 publish = false
 

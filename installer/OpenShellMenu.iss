@@ -2,7 +2,9 @@
 ; Builds a self-contained Windows Setup.exe for the native Win11 context-menu manager.
 
 #define MyAppName "OpenShellMenu"
+#ifndef MyAppVersion
 #define MyAppVersion "0.1.0"
+#endif
 #define MyAppExeName "OpenShellMenu.exe"
 
 [Setup]
@@ -32,6 +34,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\osm-probe.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\TESTING.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

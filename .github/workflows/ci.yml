@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    name: Windows x64 Check & Test
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            probe-helper -> target
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Build osm-probe helper
+        run: cargo build --release --manifest-path probe-helper/Cargo.toml
+
+      - name: Copy osm-probe next to test artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path target/debug, target/release | Out-Null
+          Copy-Item -LiteralPath probe-helper/target/release/osm-probe.exe -Destination target/debug/osm-probe.exe -Force
+          Copy-Item -LiteralPath probe-helper/target/release/osm-probe.exe -Destination target/release/osm-probe.exe -Force
+
+      - name: Run Clippy (warnings denied)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit & live Shell tests
+        run: cargo test --lib --no-default-features
+
+      - name: Build release binary
+        run: cargo build --release

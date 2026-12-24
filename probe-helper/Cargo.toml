@@ -2,7 +2,10 @@
 name = "osm-probe"
 version = "0.1.0"
 edition = "2021"
-description = "Isolated COM runtime visibility probe helper for OpenShellMenu."
+authors = ["pandaJS404", "OpenShellMenu Contributors"]
+description = "Isolated out-of-process Windows Shell & COM runtime visibility probe helper for OpenShellMenu."
+repository = "https://github.com/pandaJS404/OpenShellMenu"
+license-file = "../LICENSE"
 publish = false
 
 [dependencies]

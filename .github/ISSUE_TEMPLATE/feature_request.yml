@@ -1,0 +1,24 @@
+name: 功能建议 / Feature Request
+description: 提出新功能、交互改进或新的原生管理能力建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 功能描述
+      placeholder: 清晰描述你希望新增或改进的功能
+    validations:
+      required: true
+  - type: textarea
+    id: rationale
+    attributes:
+      label: 使用场景与动机
+      placeholder: 这个功能能解决你在 Windows 11 右键菜单管理中的什么痛点？
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备注 / 参考方案（可选）
+      placeholder: 是否有参考软件、Windows 注册表键值或设计建议？
