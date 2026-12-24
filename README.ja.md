@@ -37,19 +37,31 @@ Explorer DLL インジェクションゼロ · サードパーティ製フック
 
 ## UI プレビュー
 
-> 初回起動時に Windows のライト/ダークテーマへ自動追従します。UI は **中国語 / 英語** の切り替えに対応しています。
+> 以下はすべて Windows 11 実機で撮影したスクリーンショットです。初回起動時にシステムのライト/ダークテーマへ自動追従し、**中国語 / 英語** の切り替えに対応しています。
 
-### ライトモード · フォルダーメインメニューと誤操作防止ボタン
-
-<p align="center">
-  <img src="docs/images/preview-light.svg" alt="OpenShellMenu ライトモードプレビュー" width="100%" />
-</p>
-
-### ダークモード · 画像「その他のオプションを確認」とフルバックアップ復元
+### ライトモード · フォルダーメインメニューとシーン同期バッジ
 
 <p align="center">
-  <img src="docs/images/preview-dark.svg" alt="OpenShellMenu ダークモードプレビュー" width="100%" />
+  <img src="docs/images/preview-light.png" alt="OpenShellMenu ライトモード実機スクリーンショット" width="100%" />
 </p>
+
+### ダークモード · 「その他のオプションを確認」クラシックメニュー
+
+<p align="center">
+  <img src="docs/images/preview-dark.png" alt="OpenShellMenu ダークモード クラシックメニュー実機スクリーンショット" width="100%" />
+</p>
+
+### 「プログラムから開く」拡張子別グループ表示（`SHAssocEnumHandlers` 実測検証）
+
+<p align="center">
+  <img src="docs/images/preview-openwith.png" alt="OpenShellMenu プログラムから開く 拡張子別グループ実機スクリーンショット" width="100%" />
+</p>
+
+### バックアップ復元 & 設定 / アップデート確認
+
+| フルスナップショットと 2 段階削除確認 | テーマ切替・システム操作・7 日間隔アップデート確認 |
+| :---: | :---: |
+| <img src="docs/images/preview-backups.png" alt="OpenShellMenu バックアップ復元ダイアログ実機スクリーンショット" width="100%" /> | <img src="docs/images/preview-settings.png" alt="OpenShellMenu 設定・アップデート確認ダイアログ実機スクリーンショット" width="100%" /> |
 
 ---
 

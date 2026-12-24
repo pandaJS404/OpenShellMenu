@@ -37,19 +37,31 @@ Zero Explorer DLL injection · Zero third-party hook engines · Live Windows She
 
 ## UI Preview
 
-> Automatically follows Windows Light/Dark mode on first launch. Supports **Chinese / English** UI switching.
+> All screenshots below are captured directly from the live Windows 11 app. Automatically follows Windows Light/Dark mode on first launch and supports **Chinese / English** UI switching.
 
-### Light Minimal · Folder Primary Menu & Anti-Misclick Actions
-
-<p align="center">
-  <img src="docs/images/preview-light.svg" alt="OpenShellMenu Light Minimal preview (Folder primary menu and cross-scene sync badges)" width="100%" />
-</p>
-
-### Dark Matte · Image *Show more options* & Full Backup Rollback
+### Light Minimal · Folder Primary Menu & Cross-Scene Sync Badges
 
 <p align="center">
-  <img src="docs/images/preview-dark.svg" alt="OpenShellMenu Dark Matte preview (Image classic menu, backup summaries, and scope toast)" width="100%" />
+  <img src="docs/images/preview-light.png" alt="OpenShellMenu Light Minimal real screenshot (Folder primary menu and anti-misclick actions)" width="100%" />
 </p>
+
+### Dark Matte · Classic *Show more options* Secondary Menu
+
+<p align="center">
+  <img src="docs/images/preview-dark.png" alt="OpenShellMenu Dark Matte real screenshot (Folder Show more options classic menu)" width="100%" />
+</p>
+
+### *Open with* Grouped by Extension (Verified via `SHAssocEnumHandlers`)
+
+<p align="center">
+  <img src="docs/images/preview-openwith.png" alt="OpenShellMenu Open With grouped by extension real screenshot" width="100%" />
+</p>
+
+### Backup Rollback & Settings / Update Checker
+
+| Full Snapshots & Two-Step Safe Delete | Theme, Language, Explorer Tools & 7-Day Update Check |
+| :---: | :---: |
+| <img src="docs/images/preview-backups.png" alt="OpenShellMenu Backups modal real screenshot" width="100%" /> | <img src="docs/images/preview-settings.png" alt="OpenShellMenu Dark Settings and Update Checker modal real screenshot" width="100%" /> |
 
 ---
 

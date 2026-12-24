@@ -37,19 +37,31 @@
 
 ## 介面預覽
 
-> 首次啟動自動跟隨 Windows 深/淺色模式，支援 **中文 / English** 一鍵切換。
+> 以下均為 Windows 11 實機執行截圖。首次啟動自動跟隨系統深/淺色模式，支援 **中文 / English** 一鍵切換。
 
-### 淺色極簡模式 · 資料夾主選單與防誤觸操作
-
-<p align="center">
-  <img src="docs/images/preview-light.svg" alt="OpenShellMenu 淺色模式預覽" width="100%" />
-</p>
-
-### 深色霧面模式 · 圖片「顯示其他選項」與完整備份還原
+### 淺色極簡模式 · 資料夾主選單與跨場景同步標示
 
 <p align="center">
-  <img src="docs/images/preview-dark.svg" alt="OpenShellMenu 深色模式預覽" width="100%" />
+  <img src="docs/images/preview-light.png" alt="OpenShellMenu 淺色極簡模式實機截圖" width="100%" />
 </p>
+
+### 深色霧面模式 · 「顯示其他選項」經典二級選單
+
+<p align="center">
+  <img src="docs/images/preview-dark.png" alt="OpenShellMenu 深色霧面模式經典選單實機截圖" width="100%" />
+</p>
+
+### 「開啟檔案」依副檔名分組篩選（`SHAssocEnumHandlers` 即時核驗）
+
+<p align="center">
+  <img src="docs/images/preview-openwith.png" alt="OpenShellMenu 開啟檔案依副檔名分組實機截圖" width="100%" />
+</p>
+
+### 完整備份還原與設定 / 檢查更新
+
+| 完整備份快照與防誤觸刪除 | 主題切換、系統工具與 7 天節流檢查更新 |
+| :---: | :---: |
+| <img src="docs/images/preview-backups.png" alt="OpenShellMenu 備份與還原視窗實機截圖" width="100%" /> | <img src="docs/images/preview-settings.png" alt="OpenShellMenu 設定與檢查更新視窗實機截圖" width="100%" /> |
 
 ---
 

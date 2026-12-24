@@ -37,19 +37,31 @@
 
 ## 界面预览
 
-> 首次启动自动跟随 Windows 深/浅色模式，支持 **中文 / English** 一键切换。
+> 以下均为 Windows 11 实机运行截图。首次启动自动跟随系统深/浅色模式，支持 **中文 / English** 一键切换。
 
-### 浅色极简模式 · 文件夹一级菜单与防误触操作
-
-<p align="center">
-  <img src="docs/images/preview-light.svg" alt="OpenShellMenu 浅色模式预览（文件夹一级菜单与跨场景同步标识）" width="100%" />
-</p>
-
-### 深色哑光模式 · 图片「显示更多选项」与完整备份回滚
+### 浅色极简模式 · 文件夹一级菜单与跨场景同步标识
 
 <p align="center">
-  <img src="docs/images/preview-dark.svg" alt="OpenShellMenu 深色模式预览（图片经典菜单、备份摘要与同步范围提示）" width="100%" />
+  <img src="docs/images/preview-light.png" alt="OpenShellMenu 浅色极简模式实机截图（文件夹一级菜单与防误触操作）" width="100%" />
 </p>
+
+### 深色哑光模式 · 「显示更多选项」经典二级菜单
+
+<p align="center">
+  <img src="docs/images/preview-dark.png" alt="OpenShellMenu 深色哑光模式实机截图（文件夹显示更多选项经典菜单）" width="100%" />
+</p>
+
+### 「打开方式」按扩展名分组筛选（真实 `SHAssocEnumHandlers` 核验）
+
+<p align="center">
+  <img src="docs/images/preview-openwith.png" alt="OpenShellMenu 文件打开方式按扩展名分组管理实机截图" width="100%" />
+</p>
+
+### 备份回滚与设置 / 检查更新
+
+| 完整备份快照与防误触删除 | 外观切换、系统工具与 7 天节流检查更新 |
+| :---: | :---: |
+| <img src="docs/images/preview-backups.png" alt="OpenShellMenu 备份与一键回滚弹窗实机截图" width="100%" /> | <img src="docs/images/preview-settings.png" alt="OpenShellMenu 深色设置与检查更新弹窗实机截图" width="100%" /> |
 
 ---
 
