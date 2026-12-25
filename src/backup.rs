@@ -335,6 +335,35 @@ pub fn write_file_atomic(target: &Path, content: &str) -> Result<(), BackupError
     Ok(())
 }
 
+/// Writes a temporary PowerShell script with an explicit UTF-8 BOM (`0xEF 0xBB 0xBF`) into a
+/// unique per-process filename under the user's private `%LOCALAPPDATA%\OpenShellMenu\tmp`
+/// directory so Windows PowerShell 5.1 always decodes non-ASCII registry/path strings as UTF-8
+/// and concurrent calls never collide on a shared `%TEMP%` filename.
+///
+/// # Errors
+/// Returns [`std::io::Error`] if creating the private temp directory or writing the script fails.
+pub fn write_ps1_script_unique(prefix: &str, script: &str) -> Result<PathBuf, std::io::Error> {
+    let dir = default_app_data_dir().join("tmp");
+    fs::create_dir_all(&dir)?;
+    let pid = std::process::id();
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let safe_prefix: String = prefix
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let stem = if safe_prefix.is_empty() {
+        "script"
+    } else {
+        safe_prefix.as_str()
+    };
+    let path = dir.join(format!("{stem}_{pid}_{seq}.ps1"));
+    let mut bytes = Vec::with_capacity(script.len() + 3);
+    bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    bytes.extend_from_slice(script.as_bytes());
+    fs::write(&path, bytes)?;
+    Ok(path)
+}
+
 /// Restores `shell.nss`, `HKCU` OpenWith entries, and raw `OpenWithList` snapshots from a backup directory.
 ///
 /// # Errors
@@ -528,5 +557,25 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_ps1_script_unique_writes_utf8_bom_and_unique_paths() {
+        let p1 = super::write_ps1_script_unique("osm_test", "Write-Output '中文测试'")
+            .expect("first script");
+        let p2 = super::write_ps1_script_unique("osm_test", "Write-Output '中文测试'")
+            .expect("second script");
+        assert_ne!(p1, p2, "consecutive temp scripts must have unique names");
+        let bytes = fs::read(&p1).expect("read script bytes");
+        assert!(
+            bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+            "PowerShell 5.1 script must start with UTF-8 BOM"
+        );
+        assert_eq!(
+            std::str::from_utf8(&bytes[3..]).expect("valid utf8"),
+            "Write-Output '中文测试'"
+        );
+        let _ = fs::remove_file(&p1);
+        let _ = fs::remove_file(&p2);
     }
 }

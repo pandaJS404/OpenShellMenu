@@ -2733,17 +2733,20 @@ foreach ($j in $jobs) {{
 "#
     );
 
-    let _ = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &script,
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        &script,
+    ])
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .creation_flags(CREATE_NO_WINDOW);
+    let _ = run_command_with_timeout(cmd, std::time::Duration::from_secs(15));
 }
 
 #[cfg(windows)]
@@ -3782,8 +3785,50 @@ fn find_probe_exe() -> Option<std::path::PathBuf> {
     .find(|candidate| candidate.is_file())
 }
 
+/// Runs `cmd` with a hard wall-clock `timeout`, draining piped `stdout` on a helper thread so
+/// large responses never deadlock the pipe buffer and stalled child processes are terminated.
+#[cfg(windows)]
+fn run_command_with_timeout(
+    mut cmd: std::process::Command,
+    timeout: std::time::Duration,
+) -> Option<(std::process::ExitStatus, Vec<u8>)> {
+    use std::io::Read;
+    use std::time::Instant;
+
+    let mut child = cmd.spawn().ok()?;
+    let reader_handle = child.stdout.take().map(|mut stdout| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let out_bytes = reader_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    status.map(|st| (st, out_bytes))
+}
+
 /// Queries Windows's real recommended OpenWith handlers for `exts` via `osm-probe.exe --open-with`.
-/// Returns an empty map if the probe helper is unavailable.
+/// Returns an empty map if the probe helper is unavailable or times out.
 #[cfg(windows)]
 fn query_live_open_with_handlers(
     exts: &[String],
@@ -3809,20 +3854,22 @@ fn query_live_open_with_handlers(
         return map;
     }
 
-    let Ok(output) = Command::new(&probe_exe)
-        .args(["--open-with", &csv])
+    let mut cmd = Command::new(&probe_exe);
+    cmd.args(["--open-with", &csv])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .creation_flags(CREATE_NO_WINDOW);
+
+    let Some((status, stdout_bytes)) =
+        run_command_with_timeout(cmd, std::time::Duration::from_secs(6))
     else {
         return map;
     };
-    if !output.status.success() {
+    if !status.success() {
         return map;
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
     for line in stdout.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {

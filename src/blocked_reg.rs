@@ -672,8 +672,7 @@ pub fn apply_classic_verb_changes(changes: &[ClassicVerbChange]) -> Result<(), S
                     ));
                 }
             }
-            let script_path = std::env::temp_dir().join("openshellmenu_classic_verbs.ps1");
-            std::fs::write(&script_path, script)
+            let script_path = crate::backup::write_ps1_script_unique("osm_classic_verbs", &script)
                 .map_err(|err| format!("failed to write classic verb script: {err}"))?;
             let sp_esc = script_path.display().to_string().replace('\'', "''");
             let launcher = format!(

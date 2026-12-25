@@ -1,8 +1,8 @@
-//! Native GPUI `=0.3.0` desktop interface for OpenShellMenu v0.1.0.
+//! Native GPUI `=0.3.0` desktop studio interface for **OpenShellMenu**.
 //!
-//! Layout follows Gemini Frontend Design principles: clean single-line header,
-//! high-contrast matte surfaces by default (with optional acrylic / Liquid Glass
-//! preview settings), fixed-width controls to prevent jitter, and zero nested card cages.
+//! Features a dual-layer Windows 11 context-menu live preview (primary modern menu +
+//! classic *Show more options*), grouped-by-extension *Open with* editing, real cached
+//! Windows application icons, full snapshot backup/rollback, and bilingual localization.
 
 use std::collections::HashSet;
 use std::path::PathBuf;

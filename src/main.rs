@@ -1,4 +1,4 @@
-//! Entry point for the **OpenShellMenu v0.1.0** native GPUI desktop application.
+//! Entry point for the **OpenShellMenu** native Windows 11 GPUI desktop application.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]

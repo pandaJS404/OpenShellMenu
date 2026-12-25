@@ -224,7 +224,7 @@ pub fn check_for_updates() -> Result<UpdateInfo, String> {
              }}"
         );
 
-        let output = Command::new("powershell.exe")
+        let mut child = Command::new("powershell.exe")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -237,11 +237,47 @@ pub fn check_for_updates() -> Result<UpdateInfo, String> {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW)
-            .output()
+            .spawn()
             .map_err(|err| format!("failed to launch update check: {err}"))?;
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let out_handle = child.stdout.take().map(|mut s| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut s, &mut buf);
+                buf
+            })
+        });
+        let err_handle = child.stderr.take().map(|mut s| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut s, &mut buf);
+                buf
+            })
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("update check timed out".to_string());
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("update check failed: {err}"));
+                }
+            }
+        };
+
+        let stdout_bytes = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+        let stderr_bytes = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+
+        if !status.success() {
+            let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
             let brief = stderr
                 .lines()
                 .next()
@@ -250,7 +286,7 @@ pub fn check_for_updates() -> Result<UpdateInfo, String> {
             return Err(brief.to_string());
         }
 
-        let body = String::from_utf8_lossy(&output.stdout);
+        let body = String::from_utf8_lossy(&stdout_bytes);
         parse_github_release_json(&body, CURRENT_VERSION)
     }
     #[cfg(not(windows))]

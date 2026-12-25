@@ -28,10 +28,11 @@ use windows::Win32::System::Diagnostics::Debug::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, BHID_SFUIObject, IAssocHandler, IContextMenu, IExplorerCommand,
-    ILCreateFromPathW, ILFree, IShellExtInit, IShellItem, IShellItemArray, SHAssocEnumHandlers,
-    SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem, SHGetDesktopFolder,
-    ASSOC_FILTER_RECOMMENDED, CMF_EXPLORE, CMF_NORMAL, ECS_DISABLED, ECS_HIDDEN, GCS_VERBW,
+    BHID_DataObject, BHID_SFUIObject, FOLDERID_Desktop, IAssocHandler, IContextMenu,
+    IExplorerCommand, ILCreateFromPathW, ILFree, IShellExtInit, IShellItem, IShellItemArray,
+    SHAssocEnumHandlers, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem,
+    SHGetDesktopFolder, SHGetKnownFolderPath, ASSOC_FILTER_RECOMMENDED, CMF_EXPLORE, CMF_NORMAL,
+    ECS_DISABLED, ECS_HIDDEN, GCS_VERBW, KNOWN_FOLDER_FLAG,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemInfoW, HMENU, MENUITEMINFOW,
@@ -175,6 +176,19 @@ fn parse_guid(raw: &str) -> Option<GUID> {
 }
 
 fn desktop_dir() -> PathBuf {
+    // Query Windows Shell's real Known Folder path first so relocated desktops
+    // (e.g. D:\Desktop or localized OneDrive\Desktop) always resolve accurately.
+    unsafe {
+        if let Ok(pwstr) = SHGetKnownFolderPath(&FOLDERID_Desktop, KNOWN_FOLDER_FLAG(0), None) {
+            if !pwstr.is_null() {
+                let resolved = pwstr.to_string().ok();
+                CoTaskMemFree(Some(pwstr.0.cast()));
+                if let Some(dir) = resolved.map(PathBuf::from).filter(|p| p.is_dir()) {
+                    return dir;
+                }
+            }
+        }
+    }
     env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .map(|p| {

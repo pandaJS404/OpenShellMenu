@@ -1,8 +1,9 @@
-//! Core domain logic and platform integrations for **OpenShellMenu v0.1.0**.
+//! Core domain logic and Windows platform integrations for **OpenShellMenu**.
 //!
-//! Provides scanning, native Windows 11 per-user CLSID blocking (`HKCU\...\Blocked`),
-//! safe `HKCU` OpenWith management, automatic backup and rollback, JSON config
-//! import/export, bilingual localization, and dual-theme palette tokens.
+//! Provides live Shell API scanning, native Windows 11 per-user CLSID blocking
+//! (`HKCU\...\Blocked`), per-scene classic `shell` management, reversible `ShellNew`
+//! and `OpenWithList` editing, automatic backup and rollback, JSON config import/export,
+//! GitHub Releases update checking, bilingual localization, and dual-theme palette tokens.
 
 #![forbid(unsafe_code)]
 

@@ -328,10 +328,10 @@ fn run_rename_batch(changes: &[ShellNewChange], elevated: bool) -> Result<(), St
     use std::process::Command;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let script_path = std::env::temp_dir().join("openshellmenu_shellnew_toggle.ps1");
     let script_content = build_rename_script(changes);
-    std::fs::write(&script_path, script_content)
-        .map_err(|err| format!("failed to write ShellNew script: {err}"))?;
+    let script_path =
+        crate::backup::write_ps1_script_unique("osm_shellnew_toggle", &script_content)
+            .map_err(|err| format!("failed to write ShellNew script: {err}"))?;
 
     let sp_str = script_path.display().to_string();
     let status_res = if elevated {
