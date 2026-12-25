@@ -428,7 +428,8 @@ pub fn read_classic_verb_snapshot() -> ClassicVerbSnapshot {
         for scope in CLASSIC_SHELL_SCOPES {
             let hkcu_path = format!("Software\\Classes\\{scope}");
             if let Ok(shell) = hkcu.open_subkey(&hkcu_path) {
-                for name in shell.enum_keys().flatten().take(128) {
+                let verb_names = shell.enum_keys().flatten().take(128);
+                for name in verb_names {
                     if !is_valid_verb_name(&name) {
                         continue;
                     }
@@ -460,7 +461,8 @@ pub fn read_classic_verb_snapshot() -> ClassicVerbSnapshot {
             }
             let hklm_path = format!("SOFTWARE\\Classes\\{scope}");
             if let Ok(shell) = hklm.open_subkey(&hklm_path) {
-                for name in shell.enum_keys().flatten().take(128) {
+                let verb_names = shell.enum_keys().flatten().take(128);
+                for name in verb_names {
                     if !is_valid_verb_name(&name) {
                         continue;
                     }

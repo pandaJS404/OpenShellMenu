@@ -257,7 +257,8 @@ pub fn prune_old_backups(base_dir: &Path, max_keep: usize) -> usize {
         return 0;
     };
     let mut removed = 0usize;
-    for old in list.iter().skip(max_keep) {
+    let obsolete_entries = list.iter().skip(max_keep);
+    for old in obsolete_entries {
         if fs::remove_dir_all(&old.snapshot_dir).is_ok() {
             removed += 1;
         }
@@ -335,7 +336,7 @@ pub fn write_file_atomic(target: &Path, content: &str) -> Result<(), BackupError
     Ok(())
 }
 
-/// Writes a temporary PowerShell script with an explicit UTF-8 BOM (`0xEF 0xBB 0xBF`) into a
+/// Writes a temporary PowerShell script with an explicit UTF-8 BOM (`0xef 0xbb 0xbf`) into a
 /// unique per-process filename under the user's private `%LOCALAPPDATA%\OpenShellMenu\tmp`
 /// directory so Windows PowerShell 5.1 always decodes non-ASCII registry/path strings as UTF-8
 /// and concurrent calls never collide on a shared `%TEMP%` filename.
@@ -358,7 +359,7 @@ pub fn write_ps1_script_unique(prefix: &str, script: &str) -> Result<PathBuf, st
     };
     let path = dir.join(format!("{stem}_{pid}_{seq}.ps1"));
     let mut bytes = Vec::with_capacity(script.len() + 3);
-    bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
     bytes.extend_from_slice(script.as_bytes());
     fs::write(&path, bytes)?;
     Ok(path)
@@ -568,7 +569,7 @@ mod tests {
         assert_ne!(p1, p2, "consecutive temp scripts must have unique names");
         let bytes = fs::read(&p1).expect("read script bytes");
         assert!(
-            bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+            bytes.starts_with(&[0xef, 0xbb, 0xbf]),
             "PowerShell 5.1 script must start with UTF-8 BOM"
         );
         assert_eq!(

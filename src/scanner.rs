@@ -2052,7 +2052,8 @@ fn read_shell_subcommands(
 
     // 1. Nested cascading `<verb>\shell\*`.
     if let Ok(nested) = parent_key.open_subkey("shell") {
-        for child_name in nested.enum_keys().flatten().take(32) {
+        let child_names = nested.enum_keys().flatten().take(32);
+        for child_name in child_names {
             push_child_from_key(&mut children, parent_id, &nested, &child_name);
         }
     }
@@ -2064,7 +2065,8 @@ fn read_shell_subcommands(
             for (hive, base) in [(hkcu, "Software\\Classes"), (hklm, "SOFTWARE\\Classes")] {
                 let path = format!("{base}\\{ext_trimmed}\\shell");
                 if let Ok(nested) = hive.open_subkey(&path) {
-                    for child_name in nested.enum_keys().flatten().take(32) {
+                    let child_names = nested.enum_keys().flatten().take(32);
+                    for child_name in child_names {
                         push_child_from_key(&mut children, parent_id, &nested, &child_name);
                     }
                 }
@@ -2077,7 +2079,8 @@ fn read_shell_subcommands(
         if let Ok(cmd_store) = hklm.open_subkey(
             "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CommandStore\\shell",
         ) {
-            for token in sub_cmds.split(';').take(32) {
+            let sub_tokens = sub_cmds.split(';').take(32);
+            for token in sub_tokens {
                 let trimmed = token.trim();
                 if trimmed.is_empty() || trimmed == "|" {
                     continue;
@@ -2883,7 +2886,8 @@ fn scan_windows() -> ScanResult {
     for (subkey, prefix, origin, scene) in hkcu_shell_scopes {
         if let Ok(shell) = hkcu.open_subkey(subkey) {
             let is_more_options = !subkey.to_ascii_lowercase().contains("desktopbackground");
-            for name in shell.enum_keys().flatten().take(64) {
+            let verb_names = shell.enum_keys().flatten().take(64);
+            for name in verb_names {
                 if name.starts_with('.') {
                     continue;
                 }
@@ -2953,7 +2957,8 @@ fn scan_windows() -> ScanResult {
     for (subkey, prefix, origin, scene) in hklm_shell_scopes {
         if let Ok(shell) = hklm.open_subkey(subkey) {
             let is_more_options = !subkey.to_ascii_lowercase().contains("desktopbackground");
-            for name in shell.enum_keys().flatten().take(64) {
+            let verb_names = shell.enum_keys().flatten().take(64);
+            for name in verb_names {
                 if name.starts_with('.') {
                     continue;
                 }
@@ -3125,7 +3130,8 @@ fn scan_windows() -> ScanResult {
     let blocked_clsids = read_blocked_clsids(&hkcu, &hklm);
     for (hive, subkey, prefix, origin, scene) in com_scopes {
         if let Ok(handlers) = hive.open_subkey(subkey) {
-            for name in handlers.enum_keys().flatten().take(64) {
+            let handler_names = handlers.enum_keys().flatten().take(64);
+            for name in handler_names {
                 // Built-in Windows image rotate handler (`rotate90`/`rotate270`) is already
                 // represented explicitly as `向右旋转` / `向左旋转`.
                 if name.eq_ignore_ascii_case("ShellImagePreview") {
@@ -3648,7 +3654,8 @@ pub fn scan_custom_ext_shell_items(exts: &[String]) -> Vec<MenuItem> {
                     let shell_path = format!("Software\\Classes\\{root}\\shell");
                     if let Ok(shell) = hive.open_subkey(&shell_path) {
                         let origin = format!("{hive_name}\\{shell_path}");
-                        for name in shell.enum_keys().flatten().take(48) {
+                        let verb_names = shell.enum_keys().flatten().take(48);
+                        for name in verb_names {
                             if name.starts_with('.')
                                 || matches!(
                                     name.to_ascii_lowercase().as_str(),
@@ -3698,7 +3705,8 @@ pub fn scan_custom_ext_shell_items(exts: &[String]) -> Vec<MenuItem> {
                         format!("Software\\Classes\\{root}\\shellex\\ContextMenuHandlers");
                     if let Ok(handlers) = hive.open_subkey(&com_path) {
                         let origin = format!("{hive_name}\\{com_path}");
-                        for name in handlers.enum_keys().flatten().take(48) {
+                        let handler_names = handlers.enum_keys().flatten().take(48);
+                        for name in handler_names {
                             if name.eq_ignore_ascii_case("ShellImagePreview") {
                                 continue;
                             }

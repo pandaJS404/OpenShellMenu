@@ -1490,7 +1490,7 @@ impl OpenShellMenuApp {
                             .justify_center()
                             .text_color(rgb(palette.text_primary))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0xE81123)).text_color(rgb(0xFFFFFF)))
+                            .hover(|s| s.bg(rgb(0x00e8_1123)).text_color(rgb(0x00ff_ffff)))
                             .window_control_area(WindowControlArea::Close)
                             .on_click(|_, window, _| {
                                 window.remove_window();
@@ -1604,7 +1604,7 @@ impl OpenShellMenuApp {
         let search_bg = if self.config.theme == ThemeMode::DarkMatte {
             rgba(0xffff_ff0d)
         } else {
-            rgb(0xFFFF_FFFF)
+            rgb(0xffff_ffff)
         };
 
         div()

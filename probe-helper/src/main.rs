@@ -41,17 +41,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Minimal spec-valid 1x1 JPEG image bytes so Windows treats the sample target as a genuine JPEG.
 const MINIMAL_JPEG: &[u8] = &[
-    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48,
-    0x00, 0x48, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02, 0x02, 0x03,
-    0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04, 0x05, 0x0A, 0x07,
-    0x07, 0x06, 0x08, 0x0C, 0x0A, 0x0C, 0x0C, 0x0B, 0x0A, 0x0B, 0x0B, 0x0D, 0x0E, 0x12, 0x10, 0x0D,
-    0x0E, 0x11, 0x0E, 0x0B, 0x0B, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14, 0x15, 0x15, 0x15, 0x0C, 0x0F,
-    0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01,
-    0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xFF, 0xC4, 0x00, 0x14,
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48,
+    0x00, 0x48, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02, 0x02, 0x03,
+    0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04, 0x05, 0x0a, 0x07,
+    0x07, 0x06, 0x08, 0x0c, 0x0a, 0x0c, 0x0c, 0x0b, 0x0a, 0x0b, 0x0b, 0x0d, 0x0e, 0x12, 0x10, 0x0d,
+    0x0e, 0x11, 0x0e, 0x0b, 0x0b, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14, 0x15, 0x15, 0x15, 0x0c, 0x0f,
+    0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01,
+    0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xff, 0xc4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xff, 0xc4, 0x00, 0x14,
     0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xD2, 0xCF, 0x20, 0xFF,
-    0xD9,
+    0x00, 0x00, 0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0xd2, 0xcf, 0x20, 0xff,
+    0xd9,
 ];
 
 fn escape_json(s: &str) -> String {
@@ -176,8 +176,8 @@ fn parse_guid(raw: &str) -> Option<GUID> {
 }
 
 fn desktop_dir() -> PathBuf {
-    // Query Windows Shell's real Known Folder path first so relocated desktops
-    // (e.g. D:\Desktop or localized OneDrive\Desktop) always resolve accurately.
+    // SAFETY: `SHGetKnownFolderPath` allocates a COM task string when `Ok`, which we
+    // immediately copy to a `PathBuf` and release via `CoTaskMemFree`.
     unsafe {
         if let Ok(pwstr) = SHGetKnownFolderPath(&FOLDERID_Desktop, KNOWN_FOLDER_FLAG(0), None) {
             if !pwstr.is_null() {
@@ -264,6 +264,10 @@ struct MenuRow {
     has_submenu: bool,
 }
 
+/// Queries the canonical wide verb string (`GCS_VERBW`) for `cmd_offset` from `menu`.
+///
+/// # Safety
+/// Caller must have initialized COM on the current STA thread and provide a valid `IContextMenu`.
 unsafe fn query_verb_w(menu: &IContextMenu, cmd_offset: usize) -> Option<String> {
     let mut buf = [0u16; 256];
     let hr = menu.GetCommandString(
@@ -285,6 +289,11 @@ unsafe fn query_verb_w(menu: &IContextMenu, cmd_offset: usize) -> Option<String>
     }
 }
 
+/// Walks all top-level entries in a populated Win32 popup `HMENU` and extracts labels and verbs.
+///
+/// # Safety
+/// Caller must pass a live `HMENU` populated by `menu_iface.QueryContextMenu` starting at
+/// `id_first`, with COM initialized on the current thread.
 unsafe fn read_hmenu_rows(hmenu: HMENU, menu_iface: &IContextMenu, id_first: u32) -> Vec<MenuRow> {
     let count = GetMenuItemCount(Some(hmenu));
     if count <= 0 {
@@ -355,6 +364,8 @@ fn dump_scene_menu(scene: &str) {
         }
     };
 
+    // SAFETY: COM is initialized STA on this thread in `main()`, `CreatePopupMenu` is paired with
+    // `DestroyMenu`, and all Win32 interface pointers are released via RAII drops.
     unsafe {
         let menu_iface: Result<IContextMenu, String> = if scene.eq_ignore_ascii_case("desktop") {
             SHGetDesktopFolder()
@@ -395,7 +406,7 @@ fn dump_scene_menu(scene: &str) {
         };
 
         const ID_FIRST: u32 = 1;
-        let hr = menu_iface.QueryContextMenu(hmenu, 0, ID_FIRST, 0x7FFF, CMF_NORMAL | CMF_EXPLORE);
+        let hr = menu_iface.QueryContextMenu(hmenu, 0, ID_FIRST, 0x7fff, CMF_NORMAL | CMF_EXPLORE);
         let rows = if hr.is_ok() {
             read_hmenu_rows(hmenu, &menu_iface, ID_FIRST)
         } else {
@@ -450,6 +461,8 @@ fn probe_explorer_command(clsid: &GUID, target_path: &str, is_background: bool) 
 /// standard user (Medium IL) matching `explorer.exe`, so `CoCreateInstance` failures under an
 /// elevated token must be reported as `"unknown"` rather than `"hidden"`.
 fn is_process_elevated() -> bool {
+    // SAFETY: `OpenProcessToken` returns a valid handle on success, `GetTokenInformation` writes
+    // into a properly sized `TOKEN_ELEVATION` struct, and `CloseHandle` always releases the token.
     unsafe {
         let mut token = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
@@ -479,12 +492,12 @@ fn probe_explorer_command_json(clsid: &GUID, target_path: &str, is_background: b
             match CoCreateInstance(clsid, None, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER) {
                 Ok(c) => c,
                 Err(err) => {
-                    // Only treat `0x80073D5A` (APPMODEL_ERROR_PACKAGE_UNAVAILABLE) and `0x80040154`
+                    // Only treat `0x80073d5a` (APPMODEL_ERROR_PACKAGE_UNAVAILABLE) and `0x80040154`
                     // (REGDB_E_CLASSNOTREG) as `hidden` when running at standard user (Medium IL)
                     // matching Explorer. Under an elevated Admin token, Windows blocks per-user
                     // PackagedCom activation, so report `unknown` to avoid hiding valid AppX items.
                     let code = err.code().0 as u32;
-                    let state = if !elevated && matches!(code, 0x8007_3D5A | 0x8004_0154) {
+                    let state = if !elevated && matches!(code, 0x8007_3d5a | 0x8004_0154) {
                         "hidden"
                     } else {
                         "unknown"
@@ -688,7 +701,7 @@ fn probe_context_menu_json(clsid: &GUID, target_path: &str, is_background: bool)
         };
 
         const ID_FIRST: u32 = 1;
-        let hr = menu_iface.QueryContextMenu(hmenu, 0, ID_FIRST, 0x7FFF, CMF_NORMAL | CMF_EXPLORE);
+        let hr = menu_iface.QueryContextMenu(hmenu, 0, ID_FIRST, 0x7fff, CMF_NORMAL | CMF_EXPLORE);
         let rows = if hr.is_ok() {
             read_hmenu_rows(hmenu, &menu_iface, ID_FIRST)
         } else {
@@ -765,6 +778,10 @@ fn run_batch_scene(scene: &str, skip_menu_dump: bool) {
 /// Enumerates Windows's genuine recommended "Open with" handlers for each comma-separated
 /// extension via `SHAssocEnumHandlers(ext, ASSOC_FILTER_RECOMMENDED)` and prints one JSON
 /// line per extension.
+///
+/// # Safety
+/// Caller must have initialized COM (`CoInitializeEx`) on the current STA thread; all returned
+/// `PWSTR` allocations are freed with `CoTaskMemFree`.
 unsafe fn dump_open_with_handlers(exts_csv: &str) {
     for raw_ext in exts_csv.split(',') {
         let clean = raw_ext.trim().trim_start_matches('.').to_ascii_lowercase();
@@ -833,7 +850,8 @@ unsafe fn dump_open_with_handlers(exts_csv: &str) {
 }
 
 fn main() {
-    // Suppress Windows crash/error dialogs inside this isolated probe process.
+    // SAFETY: `SetErrorMode` is a process-wide Win32 flag update that suppresses modal OS crash
+    // dialogs inside this isolated probe helper process.
     unsafe {
         let _ = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     }
