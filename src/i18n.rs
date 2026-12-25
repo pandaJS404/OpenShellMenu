@@ -315,8 +315,26 @@ pub struct UiStrings {
     pub btn_checking_updates: &'static str,
     /// Button label to open the GitHub Releases web page.
     pub btn_release_page: &'static str,
-    /// Button label to download the newer installer package.
+    /// Button label to download and install the newer version directly in-app.
     pub btn_download_update: &'static str,
+    /// Button label to retry a failed in-app update download.
+    pub btn_retry_update: &'static str,
+    /// Status text while downloading the update package.
+    pub update_downloading: &'static str,
+    /// Status text while verifying SHA-256 checksum.
+    pub update_verifying: &'static str,
+    /// Status text right before launching the updater and restarting the app.
+    pub update_installing: &'static str,
+    /// Prefix shown when in-app update download/install fails.
+    pub update_apply_failed_prefix: &'static str,
+    /// Modal title for the dedicated update-available dialog.
+    pub update_modal_title: &'static str,
+    /// Section heading above the changelog notes inside the update modal.
+    pub update_notes_heading: &'static str,
+    /// Fallback text when a release has no notes attached.
+    pub update_notes_empty: &'static str,
+    /// Secondary dismiss button in the update modal.
+    pub btn_update_later: &'static str,
     /// Status text when running the latest release.
     pub update_up_to_date: &'static str,
     /// Prefix shown before the latest version tag when an update is available.
@@ -484,7 +502,16 @@ pub const fn strings(lang: Language) -> UiStrings {
             btn_check_updates: "检查更新",
             btn_checking_updates: "检查中…",
             btn_release_page: "发行页",
-            btn_download_update: "下载安装包",
+            btn_download_update: "立即下载并更新",
+            btn_retry_update: "重试更新",
+            update_downloading: "正在下载更新…",
+            update_verifying: "正在校验 SHA-256…",
+            update_installing: "正在应用更新并自动重启…",
+            update_apply_failed_prefix: "自动更新失败：",
+            update_modal_title: "发现新版本",
+            update_notes_heading: "本次更新内容",
+            update_notes_empty: "本次版本包含体验优化与稳定性修复，详细内容可点击「发行页」查看。",
+            btn_update_later: "稍后再说",
             update_up_to_date: "当前已是最新版本",
             update_available_prefix: "发现新版本 ",
             update_check_failed_prefix: "检查更新失败：",
@@ -644,7 +671,16 @@ pub const fn strings(lang: Language) -> UiStrings {
             btn_check_updates: "Check Updates",
             btn_checking_updates: "Checking…",
             btn_release_page: "Releases",
-            btn_download_update: "Download Setup",
+            btn_download_update: "Download & Update",
+            btn_retry_update: "Retry Update",
+            update_downloading: "Downloading update…",
+            update_verifying: "Verifying SHA-256…",
+            update_installing: "Applying update and restarting…",
+            update_apply_failed_prefix: "Update failed: ",
+            update_modal_title: "Update Available",
+            update_notes_heading: "What's New",
+            update_notes_empty: "This release includes improvements and stability fixes. Open Releases for full details.",
+            btn_update_later: "Later",
             update_up_to_date: "You are up to date",
             update_available_prefix: "New version ",
             update_check_failed_prefix: "Update check failed: ",

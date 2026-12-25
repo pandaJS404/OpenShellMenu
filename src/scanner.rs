@@ -1822,10 +1822,19 @@ pub fn merge_open_with_entries(existing: &mut Vec<OpenWithEntry>, incoming: Vec<
     }
 }
 
+/// Returns `true` for internal Windows OpenWith picker host executables that never appear as
+/// selectable applications in Explorer's "Open with" menu.
+#[must_use]
+pub fn is_internal_open_with_host(raw_name: &str) -> bool {
+    let trimmed = raw_name.trim();
+    trimmed.eq_ignore_ascii_case("PickerHost.exe") || trimmed.eq_ignore_ascii_case("OpenWith.exe")
+}
+
 /// Synchronizes persisted `OpenWith` entries with a fresh live scan across `scanned_exts`.
 ///
+/// - Internal Windows picker hosts (`PickerHost.exe`, `OpenWith.exe`) are always pruned.
 /// - User-hidden entries (`MenuVisibility::Hide`) are **always preserved** so they can be
-///   restored later even after being removed from `HKCU\...\OpenWithList`.
+///   restored later even after being removed from `HKCU\...\OpenWithList` or hidden via `NoOpenWith`.
 /// - Stale `Show` entries belonging to `scanned_exts` that are no longer reported by Windows
 ///   (e.g. ghost residuals filtered out by `SHAssocEnumHandlers` or uninstalled apps) are pruned.
 pub fn sync_open_with_entries(
@@ -1841,6 +1850,9 @@ pub fn sync_open_with_entries(
         })
         .collect();
     existing.retain(|cur| {
+        if is_internal_open_with_host(&cur.raw_name) {
+            return false;
+        }
         if cur.visibility == MenuVisibility::Hide {
             return true;
         }
@@ -2774,65 +2786,25 @@ fn scan_windows() -> ScanResult {
         .map(|s| (*s).to_string())
         .collect();
     let live_ow_map = query_live_open_with_handlers(&default_ext_vec);
+    let mut ow_icon_fallback_by_raw: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     for &ext in DEFAULT_OPENWITH_EXTS {
-        let subkey = format!(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\OpenWithList"
-        );
-        let live_handlers = live_ow_map.get(&ext.to_ascii_lowercase());
-        if let Ok(key) = hkcu.open_subkey(&subkey) {
-            for (name, _val) in key.enum_values().flatten() {
-                if name.eq_ignore_ascii_case("MRUList") {
-                    continue;
-                }
-                let Ok(raw) = key.get_value::<String, _>(&name) else {
-                    continue;
-                };
-                if raw.trim().is_empty() {
-                    continue;
-                }
-                let live_ui_name = if let Some(handlers) = live_handlers.filter(|h| !h.is_empty()) {
-                    let Some(matched) = match_live_open_with_handler(&raw, handlers, &hkcu, &hklm)
-                    else {
-                        continue;
-                    };
-                    Some(matched)
-                } else {
-                    None
-                };
-                let exists = result
-                    .open_with_items
-                    .iter()
-                    .any(|e| e.extension == ext && e.raw_name.eq_ignore_ascii_case(&raw));
-                if !exists {
-                    let meta = lookup_friendly_name(&raw);
-                    let fallback_label = live_ui_name
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(&raw);
-                    result.open_with_items.push(OpenWithEntry {
-                        id: format!(
-                            "ow_hkcu_{}_{}",
-                            ext.trim_start_matches('.'),
-                            name.to_ascii_lowercase()
-                        ),
-                        raw_name: raw.clone(),
-                        display_zh: meta.map_or_else(
-                            || fallback_label.to_string(),
-                            |m| m.display_zh.to_string(),
-                        ),
-                        display_en: meta.map_or_else(
-                            || fallback_label.to_string(),
-                            |m| m.display_en.to_string(),
-                        ),
-                        registry_scope: format!("HKCU\\...\\FileExts\\{ext}\\OpenWithList"),
-                        extension: ext.to_string(),
-                        source: ItemSource::Hkcu,
-                        visibility: MenuVisibility::Show,
-                        group_id: None,
-                        protection: None,
-                        icon_path: None,
-                    });
-                }
+        let live_handlers = live_ow_map
+            .get(&ext.to_ascii_lowercase())
+            .map(Vec::as_slice);
+        for (entry, exe_fallback) in
+            collect_open_with_entries_for_ext(ext, live_handlers, &hkcu, &hklm)
+        {
+            if let Some(path) = exe_fallback {
+                ow_icon_fallback_by_raw
+                    .entry(entry.raw_name.to_ascii_lowercase())
+                    .or_insert(path);
+            }
+            let exists = result.open_with_items.iter().any(|e| {
+                e.extension == entry.extension && e.raw_name.eq_ignore_ascii_case(&entry.raw_name)
+            });
+            if !exists {
+                result.open_with_items.push(entry);
             }
         }
     }
@@ -3137,6 +3109,18 @@ fn scan_windows() -> ScanResult {
                 if name.eq_ignore_ascii_case("ShellImagePreview") {
                     continue;
                 }
+                // Skip our own per-user HKCU disable overlay (`-{CLSID}`) so the matching HKLM
+                // entry provides the canonical CLSID and label while `Blocked` tracks hide state.
+                if prefix.starts_with("com_hkcu_")
+                    && handlers
+                        .open_subkey(&name)
+                        .ok()
+                        .and_then(|k| k.get_value::<String, _>("").ok())
+                        .and_then(|v| crate::blocked_reg::parse_disabled_com_overlay(&v))
+                        .is_some()
+                {
+                    continue;
+                }
                 let clsid = read_com_handler_clsid(&handlers, &name);
                 let label = clsid
                     .as_deref()
@@ -3252,7 +3236,7 @@ fn scan_windows() -> ScanResult {
     }
 
     // Resolve real icons for OpenWith entries (AppX PackageFamilyName!AppId via cached logos,
-    // classic executables via registry `Applications` / `App Paths` / `System32`).
+    // classic executables via registry `Applications` / `App Paths` / `System32` / live handler path).
     for ow in &mut result.open_with_items {
         if let Some(short_key) = appx_family_short_key(&ow.raw_name) {
             if let Some(logo) = appx_logo_by_short.get(&short_key) {
@@ -3260,7 +3244,12 @@ fn scan_windows() -> ScanResult {
             }
             continue;
         }
-        if let Some(spec) = resolve_open_with_icon_spec(&hkcu, &hklm, &ow.raw_name) {
+        let icon_spec = resolve_open_with_icon_spec(&hkcu, &hklm, &ow.raw_name).or_else(|| {
+            ow_icon_fallback_by_raw
+                .get(&ow.raw_name.to_ascii_lowercase())
+                .cloned()
+        });
+        if let Some(spec) = icon_spec {
             let out_png =
                 icons_dir.join(format!("ow_{}.png", sanitize_icon_filename(&ow.raw_name)));
             if out_png.is_file() {
@@ -3890,6 +3879,28 @@ fn query_live_open_with_handlers(
     map
 }
 
+/// Broadcasts `SHChangeNotify(SHCNE_ASSOCCHANGED)` via `osm-probe.exe --notify-assoc` so
+/// Windows Explorer flushes its cached "Open with" / file-association menus immediately.
+pub fn notify_shell_assoc_changed() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let Some(probe_exe) = find_probe_exe() else {
+            return;
+        };
+        let mut cmd = Command::new(probe_exe);
+        cmd.arg("--notify-assoc")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = run_command_with_timeout(cmd, std::time::Duration::from_secs(3));
+    }
+}
+
 #[cfg(windows)]
 fn extract_exe_basename_from_command(cmd: &str) -> Option<String> {
     let trimmed = cmd.trim();
@@ -3934,14 +3945,14 @@ fn resolve_application_command_exe(
 }
 
 /// Checks whether a `HKCU\...\OpenWithList` entry (`raw_name`) corresponds to one of Windows's
-/// live recommended handlers from `SHAssocEnumHandlers`, returning its localized UI name if so.
+/// live recommended handlers from `SHAssocEnumHandlers`, returning its index in `handlers`.
 #[cfg(windows)]
-fn match_live_open_with_handler(
+fn match_live_open_with_handler_index(
     raw_name: &str,
     handlers: &[LiveOpenWithHandler],
     hkcu: &winreg::RegKey,
     hklm: &winreg::RegKey,
-) -> Option<String> {
+) -> Option<usize> {
     let raw_trimmed = raw_name.trim();
     if raw_trimmed.is_empty() {
         return None;
@@ -3960,7 +3971,7 @@ fn match_live_open_with_handler(
             friendly_open_with_name(raw_trimmed, crate::model::Language::EnUs).to_ascii_lowercase();
         let stem_token = stem.rsplit('.').next().unwrap_or(stem);
 
-        for h in handlers {
+        for (idx, h) in handlers.iter().enumerate() {
             let name_low = h.name.to_ascii_lowercase();
             let ui_low = h.ui_name.to_ascii_lowercase();
             let matches_path = !stem.is_empty()
@@ -3973,25 +3984,25 @@ fn match_live_open_with_handler(
             let matches_token =
                 is_non_path_uwp && stem_token.len() >= 4 && ui_low.contains(stem_token);
             if matches_path || matches_exact || matches_label || matches_token {
-                return Some(h.ui_name.clone());
+                return Some(idx);
             }
         }
         return None;
     }
 
     // Classic `.exe` entry: check direct exe name match first.
-    for h in handlers {
+    for (idx, h) in handlers.iter().enumerate() {
         if h.exe.eq_ignore_ascii_case(raw_trimmed) || h.name.eq_ignore_ascii_case(raw_trimmed) {
-            return Some(h.ui_name.clone());
+            return Some(idx);
         }
     }
 
     // Check alias executable target from `Applications\<raw_name>\shell\open\command`
     // (e.g. `LenovoAppStore.exe` -> `LenovoAppStoreNotify.exe`).
     if let Some(cmd_exe) = resolve_application_command_exe(hkcu, hklm, raw_trimmed) {
-        for h in handlers {
+        for (idx, h) in handlers.iter().enumerate() {
             if h.exe.eq_ignore_ascii_case(&cmd_exe) {
-                return Some(h.ui_name.clone());
+                return Some(idx);
             }
         }
     }
@@ -3999,8 +4010,301 @@ fn match_live_open_with_handler(
     None
 }
 
-/// Scans `HKCU\...\Explorer\FileExts\<ext>\OpenWithList` for an explicit list of dotted
-/// extensions (e.g. custom extensions added by the user via `+`) and extracts icons.
+/// Extracts the package short prefix (before `_`) from a `WindowsApps\<pkg_dir>\...` path.
+fn extract_windowsapps_pkg_short(path: &str) -> Option<String> {
+    let lower = path.to_ascii_lowercase();
+    let marker = "\\windowsapps\\";
+    let start = lower.find(marker)? + marker.len();
+    let rest = &path[start..];
+    let pkg_dir = rest.split(['\\', '/']).next()?.trim();
+    let short = pkg_dir.split('_').next()?.trim();
+    (!short.is_empty()).then(|| short.to_string())
+}
+
+#[cfg(windows)]
+fn collect_ext_open_with_appx_aumids(
+    hkcu: &winreg::RegKey,
+    hklm: &winreg::RegKey,
+    ext: &str,
+) -> Vec<String> {
+    use std::collections::HashSet;
+
+    let mut progids: HashSet<String> = HashSet::new();
+    let mut scopes = vec![
+        (
+            hkcu,
+            format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\OpenWithProgids"),
+        ),
+        (hkcu, format!("Software\\Classes\\{ext}\\OpenWithProgids")),
+        (hklm, format!("SOFTWARE\\Classes\\{ext}\\OpenWithProgids")),
+        (hkcu, "Software\\Classes\\*\\OpenWithProgids".to_string()),
+        (hklm, "SOFTWARE\\Classes\\*\\OpenWithProgids".to_string()),
+        (
+            hkcu,
+            format!("Software\\Classes\\SystemFileAssociations\\{ext}\\OpenWithProgids"),
+        ),
+        (
+            hklm,
+            format!("SOFTWARE\\Classes\\SystemFileAssociations\\{ext}\\OpenWithProgids"),
+        ),
+    ];
+    let perceived = hkcu
+        .open_subkey(format!("Software\\Classes\\{ext}"))
+        .ok()
+        .and_then(|k| k.get_value::<String, _>("PerceivedType").ok())
+        .or_else(|| {
+            hklm.open_subkey(format!("SOFTWARE\\Classes\\{ext}"))
+                .ok()
+                .and_then(|k| k.get_value::<String, _>("PerceivedType").ok())
+        });
+    if let Some(p) = perceived
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        scopes.push((
+            hkcu,
+            format!("Software\\Classes\\SystemFileAssociations\\{p}\\OpenWithProgids"),
+        ));
+        scopes.push((
+            hklm,
+            format!("SOFTWARE\\Classes\\SystemFileAssociations\\{p}\\OpenWithProgids"),
+        ));
+    }
+
+    for (hive, path) in scopes {
+        if let Ok(key) = hive.open_subkey(&path) {
+            let values = key.enum_values().flatten().take(64);
+            for (name, _) in values {
+                if !name.trim().is_empty() {
+                    progids.insert(name);
+                }
+            }
+        }
+    }
+
+    let mut aumids = Vec::new();
+    for progid in progids {
+        let aumid = hkcu
+            .open_subkey(format!("Software\\Classes\\{progid}\\Application"))
+            .ok()
+            .and_then(|k| k.get_value::<String, _>("AppUserModelID").ok())
+            .or_else(|| {
+                hklm.open_subkey(format!("SOFTWARE\\Classes\\{progid}\\Application"))
+                    .ok()
+                    .and_then(|k| k.get_value::<String, _>("AppUserModelID").ok())
+            });
+        if let Some(id) = aumid
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            if !aumids.iter().any(|x: &String| x.eq_ignore_ascii_case(&id)) {
+                aumids.push(id);
+            }
+        }
+    }
+    aumids
+}
+
+#[cfg(windows)]
+fn resolve_live_handler_raw_name(
+    ext: &str,
+    handler: &LiveOpenWithHandler,
+    hkcu: &winreg::RegKey,
+    hklm: &winreg::RegKey,
+) -> String {
+    let name_trimmed = handler.name.trim();
+    let ui_trimmed = handler.ui_name.trim();
+
+    if let Some(pkg_short) = extract_windowsapps_pkg_short(name_trimmed) {
+        let prefix = format!("{}_", pkg_short.to_ascii_lowercase());
+        for aumid in collect_ext_open_with_appx_aumids(hkcu, hklm, ext) {
+            if aumid.to_ascii_lowercase().starts_with(&prefix) {
+                return aumid;
+            }
+        }
+    }
+
+    let is_non_path_uwp = !name_trimmed.contains('\\') && !name_trimmed.contains('/');
+    if is_non_path_uwp {
+        let ui_low = ui_trimmed.to_ascii_lowercase();
+        let aumids = collect_ext_open_with_appx_aumids(hkcu, hklm, ext);
+        for aumid in &aumids {
+            let zh =
+                friendly_open_with_name(aumid, crate::model::Language::ZhCn).to_ascii_lowercase();
+            let en =
+                friendly_open_with_name(aumid, crate::model::Language::EnUs).to_ascii_lowercase();
+            if (!ui_low.is_empty() && (zh == ui_low || en == ui_low))
+                || (aumid.to_ascii_lowercase().contains("zunemusic")
+                    && (ui_low.contains("媒体播放器") || ui_low.contains("media player")))
+                || (aumid.to_ascii_lowercase().contains("zunevideo")
+                    && (ui_low.contains("电影和电视") || ui_low.contains("movies")))
+            {
+                return aumid.clone();
+            }
+        }
+        for aumid in &aumids {
+            if let Some(short) = appx_family_short_key(aumid) {
+                let token = short.rsplit('.').next().unwrap_or(&short);
+                if token.len() >= 4 && ui_low.contains(token) {
+                    return aumid.clone();
+                }
+            }
+        }
+    }
+
+    let exe_trimmed = handler.exe.trim();
+    if !exe_trimmed.is_empty() {
+        exe_trimmed.to_string()
+    } else if !ui_trimmed.is_empty() {
+        ui_trimmed.to_string()
+    } else {
+        name_trimmed.to_string()
+    }
+}
+
+/// Collects real `OpenWith` entries for a single dotted extension by merging `HKCU\...\OpenWithList`
+/// with Windows Shell's authoritative `SHAssocEnumHandlers` list so apps registered via
+/// `OpenWithProgids` / AppX (such as Paint, Snipping Tool, WorkBuddy) are always represented 1:1.
+#[cfg(windows)]
+fn collect_open_with_entries_for_ext(
+    ext: &str,
+    live_handlers: Option<&[LiveOpenWithHandler]>,
+    hkcu: &winreg::RegKey,
+    hklm: &winreg::RegKey,
+) -> Vec<(OpenWithEntry, Option<String>)> {
+    let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let dotted = format!(".{clean}");
+    let mut entries: Vec<(OpenWithEntry, Option<String>)> = Vec::new();
+    let handlers_slice = live_handlers.unwrap_or(&[]);
+    let mut covered_live = vec![false; handlers_slice.len()];
+
+    let subkey = format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{dotted}\\OpenWithList"
+    );
+    if let Ok(key) = hkcu.open_subkey(&subkey) {
+        let values = key.enum_values().flatten();
+        for (name, _val) in values {
+            if name.eq_ignore_ascii_case("MRUList") {
+                continue;
+            }
+            let Ok(raw) = key.get_value::<String, _>(&name) else {
+                continue;
+            };
+            let raw_trimmed = raw.trim();
+            if raw_trimmed.is_empty() || is_internal_open_with_host(raw_trimmed) {
+                continue;
+            }
+            let mut live_ui_name: Option<String> = None;
+            let mut exe_fallback: Option<String> = None;
+            if !handlers_slice.is_empty() {
+                let Some(idx) =
+                    match_live_open_with_handler_index(raw_trimmed, handlers_slice, hkcu, hklm)
+                else {
+                    continue;
+                };
+                covered_live[idx] = true;
+                let h = &handlers_slice[idx];
+                if !h.ui_name.trim().is_empty() {
+                    live_ui_name = Some(h.ui_name.trim().to_string());
+                }
+                let path = h.name.trim();
+                if std::path::Path::new(path).is_file() {
+                    exe_fallback = Some(path.to_string());
+                }
+            }
+            let exists = entries
+                .iter()
+                .any(|(e, _)| e.raw_name.eq_ignore_ascii_case(raw_trimmed));
+            if exists {
+                continue;
+            }
+            let meta = lookup_friendly_name(raw_trimmed);
+            let fallback_label = live_ui_name.as_deref().unwrap_or(raw_trimmed);
+            entries.push((
+                OpenWithEntry {
+                    id: format!("ow_hkcu_{clean}_{}", name.to_ascii_lowercase()),
+                    raw_name: raw_trimmed.to_string(),
+                    display_zh: live_ui_name.clone().unwrap_or_else(|| {
+                        meta.map_or_else(
+                            || fallback_label.to_string(),
+                            |m| m.display_zh.to_string(),
+                        )
+                    }),
+                    display_en: meta
+                        .map_or_else(|| fallback_label.to_string(), |m| m.display_en.to_string()),
+                    registry_scope: format!("HKCU\\...\\FileExts\\{dotted}\\OpenWithList"),
+                    extension: dotted.clone(),
+                    source: ItemSource::Hkcu,
+                    visibility: MenuVisibility::Show,
+                    group_id: None,
+                    protection: None,
+                    icon_path: None,
+                },
+                exe_fallback,
+            ));
+        }
+    }
+
+    // Add remaining real handlers returned by `SHAssocEnumHandlers` (e.g. `OpenWithProgids`
+    // and AppX handlers like Paint, Snipping Tool, WorkBuddy, Edge, VS Code).
+    for (idx, h) in handlers_slice.iter().enumerate() {
+        if covered_live[idx] {
+            continue;
+        }
+        let raw_name = resolve_live_handler_raw_name(&dotted, h, hkcu, hklm);
+        if raw_name.trim().is_empty() || is_internal_open_with_host(&raw_name) {
+            continue;
+        }
+        let exists = entries
+            .iter()
+            .any(|(e, _)| e.raw_name.eq_ignore_ascii_case(&raw_name));
+        if exists {
+            continue;
+        }
+        let meta = lookup_friendly_name(&raw_name);
+        let ui_label = h.ui_name.trim();
+        let fallback_label = if ui_label.is_empty() {
+            raw_name.as_str()
+        } else {
+            ui_label
+        };
+        let display_zh = if !ui_label.is_empty() {
+            ui_label.to_string()
+        } else {
+            meta.map_or_else(|| fallback_label.to_string(), |m| m.display_zh.to_string())
+        };
+        let display_en =
+            meta.map_or_else(|| fallback_label.to_string(), |m| m.display_en.to_string());
+        let id = format!("ow_live_{clean}_{}", sanitize_icon_filename(&raw_name));
+        let exe_fallback = {
+            let p = h.name.trim();
+            std::path::Path::new(p).is_file().then(|| p.to_string())
+        };
+        entries.push((
+            OpenWithEntry {
+                id,
+                raw_name,
+                display_zh,
+                display_en,
+                registry_scope: format!("HKCU\\...\\FileExts\\{dotted}\\OpenWithAssoc"),
+                extension: dotted.clone(),
+                source: ItemSource::Hkcu,
+                visibility: MenuVisibility::Show,
+                group_id: None,
+                protection: None,
+                icon_path: None,
+            },
+            exe_fallback,
+        ));
+    }
+
+    entries
+}
+
+/// Scans `OpenWith` handlers for an explicit list of dotted extensions (e.g. custom extensions
+/// added by the user via `+`), matching Windows Shell's live `SHAssocEnumHandlers` list, and
+/// extracts icons.
 #[must_use]
 pub fn scan_open_with_for_exts(exts: &[String]) -> Vec<OpenWithEntry> {
     let mut out: Vec<OpenWithEntry> = Vec::new();
@@ -4023,77 +4327,36 @@ pub fn scan_open_with_for_exts(exts: &[String]) -> Vec<OpenWithEntry> {
                 continue;
             }
             let ext = format!(".{clean}");
-            let live_handlers = live_ow_map.get(&ext);
-            let subkey = format!(
-                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\OpenWithList"
-            );
-            if let Ok(key) = hkcu.open_subkey(&subkey) {
-                for (name, _val) in key.enum_values().flatten() {
-                    if name.eq_ignore_ascii_case("MRUList") {
-                        continue;
-                    }
-                    let Ok(raw) = key.get_value::<String, _>(&name) else {
-                        continue;
-                    };
-                    if raw.trim().is_empty() {
-                        continue;
-                    }
-                    let live_ui_name =
-                        if let Some(handlers) = live_handlers.filter(|h| !h.is_empty()) {
-                            let Some(matched) =
-                                match_live_open_with_handler(&raw, handlers, &hkcu, &hklm)
-                            else {
-                                continue;
-                            };
-                            Some(matched)
-                        } else {
-                            None
-                        };
-                    let exists = out
-                        .iter()
-                        .any(|e| e.extension == ext && e.raw_name.eq_ignore_ascii_case(&raw));
-                    if !exists {
-                        let meta = lookup_friendly_name(&raw);
-                        let fallback_label = live_ui_name
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or(&raw);
-                        let mut icon_path = None;
-                        if let Some(short_key) = appx_family_short_key(&raw) {
-                            let appx_png = icons_dir
-                                .join(format!("appx_{}.png", sanitize_icon_filename(&short_key)));
-                            if appx_png.is_file() {
-                                icon_path = Some(appx_png.display().to_string());
-                            }
-                        } else if let Some(spec) = resolve_open_with_icon_spec(&hkcu, &hklm, &raw) {
-                            let png =
-                                icons_dir.join(format!("ow_{}.png", sanitize_icon_filename(&raw)));
-                            if !png.is_file() && queued.insert(png.clone()) {
-                                icon_jobs.push((spec, png.clone()));
-                            }
-                            icon_path = Some(png.display().to_string());
-                        }
-                        out.push(OpenWithEntry {
-                            id: format!("ow_hkcu_{clean}_{}", name.to_ascii_lowercase()),
-                            raw_name: raw.clone(),
-                            display_zh: meta.map_or_else(
-                                || fallback_label.to_string(),
-                                |m| m.display_zh.to_string(),
-                            ),
-                            display_en: meta.map_or_else(
-                                || fallback_label.to_string(),
-                                |m| m.display_en.to_string(),
-                            ),
-                            registry_scope: format!("HKCU\\...\\FileExts\\{ext}\\OpenWithList"),
-                            extension: ext.clone(),
-                            source: ItemSource::Hkcu,
-                            visibility: MenuVisibility::Show,
-                            group_id: None,
-                            protection: None,
-                            icon_path,
-                        });
-                    }
+            let live_handlers = live_ow_map.get(&ext).map(Vec::as_slice);
+            for (mut entry, exe_fallback) in
+                collect_open_with_entries_for_ext(&ext, live_handlers, &hkcu, &hklm)
+            {
+                let exists = out.iter().any(|e| {
+                    e.extension == entry.extension
+                        && e.raw_name.eq_ignore_ascii_case(&entry.raw_name)
+                });
+                if exists {
+                    continue;
                 }
+                if let Some(short_key) = appx_family_short_key(&entry.raw_name) {
+                    let appx_png =
+                        icons_dir.join(format!("appx_{}.png", sanitize_icon_filename(&short_key)));
+                    if appx_png.is_file() {
+                        entry.icon_path = Some(appx_png.display().to_string());
+                    }
+                } else if let Some(spec) =
+                    resolve_open_with_icon_spec(&hkcu, &hklm, &entry.raw_name).or(exe_fallback)
+                {
+                    let png = icons_dir.join(format!(
+                        "ow_{}.png",
+                        sanitize_icon_filename(&entry.raw_name)
+                    ));
+                    if !png.is_file() && queued.insert(png.clone()) {
+                        icon_jobs.push((spec, png.clone()));
+                    }
+                    entry.icon_path = Some(png.display().to_string());
+                }
+                out.push(entry);
             }
         }
 
@@ -5621,6 +5884,41 @@ mod tests {
             .iter()
             .any(|e| e.raw_name == "LenovoAppStore.exe" && e.visibility == MenuVisibility::Hide));
         assert!(existing.iter().any(|e| e.extension == ".psd"));
+
+        // Internal picker hosts must be pruned even when marked hidden.
+        existing.push(demo_openwith(
+            "ow_picker",
+            "PickerHost.exe",
+            "OpenWithList",
+            ".jpg",
+            ItemSource::Hkcu,
+            MenuVisibility::Hide,
+            None,
+        ));
+        sync_open_with_entries(&mut existing, vec![], &[".jpg".to_string()]);
+        assert!(!existing
+            .iter()
+            .any(|e| e.raw_name.eq_ignore_ascii_case("PickerHost.exe")));
+    }
+
+    #[test]
+    fn extract_windowsapps_pkg_short_parses_store_exe_paths() {
+        use super::{extract_windowsapps_pkg_short, is_internal_open_with_host};
+
+        assert_eq!(
+            extract_windowsapps_pkg_short(
+                r"C:\Program Files\WindowsApps\Microsoft.Paint_11.2609.441.0_x64__8wekyb3d8bbwe\PaintApp\mspaint.exe"
+            )
+            .as_deref(),
+            Some("Microsoft.Paint")
+        );
+        assert_eq!(
+            extract_windowsapps_pkg_short(r"C:\Program Files\WorkBuddy\WorkBuddy.exe"),
+            None
+        );
+        assert!(is_internal_open_with_host("PickerHost.exe"));
+        assert!(is_internal_open_with_host("openwith.exe"));
+        assert!(!is_internal_open_with_host("viewrs.exe"));
     }
 
     #[test]
@@ -5678,6 +5976,44 @@ mod tests {
                     .any(|e| e.raw_name.eq_ignore_ascii_case("chrome.exe")),
                 "Ghost chrome.exe entry must not appear in live .docx OpenWith"
             );
+        }
+
+        // Verify every live `.jpg` / `.docx` OpenWith entry resolves cleanly and produces a real
+        // reversible registry action when toggled to Hide (no silent no-ops, no PickerHost).
+        let current_mru = crate::openwith_reg::capture_open_with_list_snapshots(&[".jpg", ".docx"]);
+        for ext in [".jpg", ".docx"] {
+            let ext_items: Vec<_> = scan
+                .open_with_items
+                .iter()
+                .filter(|e| e.extension.eq_ignore_ascii_case(ext))
+                .cloned()
+                .collect();
+            assert!(
+                !ext_items
+                    .iter()
+                    .any(|e| super::is_internal_open_with_host(&e.raw_name)),
+                "{ext} must never include internal picker hosts"
+            );
+            for mut item in ext_items {
+                item.visibility = crate::model::MenuVisibility::Hide;
+                let mru_plan = crate::openwith_reg::plan_open_with_changes_with_snapshots(
+                    std::slice::from_ref(&item),
+                    &current_mru,
+                    &current_mru,
+                );
+                let has_mru_action = mru_plan
+                    .iter()
+                    .any(|p| matches!(p.outcome, crate::openwith_reg::OpenWithOutcome::Planned(_)));
+                let assoc_actions = crate::openwith_reg::plan_open_with_assoc_overrides(
+                    std::slice::from_ref(&item),
+                );
+                assert!(
+                    has_mru_action || !assoc_actions.is_empty(),
+                    "Hide on {ext} -> {} ({}) must produce at least one real registry action",
+                    item.display_zh,
+                    item.raw_name
+                );
+            }
         }
     }
 }

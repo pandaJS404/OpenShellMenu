@@ -59,7 +59,7 @@
 
 ### 完整備份還原與設定 / 檢查更新
 
-| 完整備份快照與防誤觸刪除 | 主題切換、系統工具與 7 天節流檢查更新 |
+| 完整備份快照與防誤觸刪除 | 主題切換、系統工具與應用內一鍵更新 |
 | :---: | :---: |
 | <img src="docs/images/preview-backups.png" alt="OpenShellMenu 備份與還原視窗實機截圖" width="100%" /> | <img src="docs/images/preview-settings.png" alt="OpenShellMenu 設定與檢查更新視窗實機截圖" width="100%" /> |
 

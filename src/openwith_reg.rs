@@ -293,20 +293,120 @@ pub fn plan_mru_restore(
 }
 
 /// Builds a safe, reversible `HKCU`-only change plan using real `OpenWithList` snapshots.
+///
+/// Updates an internal working copy of `current_snapshots` sequentially after each planned
+/// hide or restore action so changing multiple entries on the same extension never collides
+/// on `MRUList` or free letter slots.
 #[must_use]
 pub fn plan_open_with_changes_with_snapshots(
     entries: &[OpenWithEntry],
     current_snapshots: &[OpenWithListSnapshot],
     backup_snapshots: &[OpenWithListSnapshot],
 ) -> Vec<PlannedOpenWith> {
+    let mut working = current_snapshots.to_vec();
     let mut plan = Vec::with_capacity(entries.len());
     for entry in entries {
+        let outcome = evaluate_entry_with_snapshots(entry, &working, backup_snapshots);
+        if let OpenWithOutcome::Planned(ref action) = outcome {
+            let ext_norm = normalize_ext(&entry.extension);
+            match action {
+                RegistryAction::HideHkcuMruLetters {
+                    letters,
+                    new_mru_list,
+                    ..
+                } => {
+                    if let Some(snap) = working
+                        .iter_mut()
+                        .find(|s| s.extension.eq_ignore_ascii_case(&ext_norm))
+                    {
+                        for ch in letters {
+                            snap.values.remove(ch);
+                        }
+                        snap.mru_list = new_mru_list.clone();
+                    }
+                }
+                RegistryAction::RestoreHkcuMruEntry {
+                    letter,
+                    value_data,
+                    new_mru_list,
+                    ..
+                } => {
+                    if let Some(snap) = working
+                        .iter_mut()
+                        .find(|s| s.extension.eq_ignore_ascii_case(&ext_norm))
+                    {
+                        snap.values.insert(*letter, value_data.clone());
+                        snap.mru_list = new_mru_list.clone();
+                    } else {
+                        let mut values = BTreeMap::new();
+                        values.insert(*letter, value_data.clone());
+                        working.push(OpenWithListSnapshot {
+                            extension: ext_norm.clone(),
+                            values,
+                            mru_list: new_mru_list.clone(),
+                        });
+                    }
+                }
+                RegistryAction::HideHkcuEntry { .. }
+                | RegistryAction::WriteHkcuNoOpenWithOverride { .. }
+                | RegistryAction::RemoveHkcuNoOpenWithOverride { .. } => {}
+            }
+        }
         plan.push(PlannedOpenWith {
             id: entry.id.clone(),
-            outcome: evaluate_entry_with_snapshots(entry, current_snapshots, backup_snapshots),
+            outcome,
         });
     }
     plan
+}
+
+/// Ensures `baselines` contains an `OpenWithListSnapshot` slot for `(ext, raw_name)` so an entry
+/// explicitly restored by the user after a previous session can always be written back to `HKCU`.
+pub fn ensure_mru_baseline_entry(
+    baselines: &mut Vec<OpenWithListSnapshot>,
+    ext: &str,
+    raw_name: &str,
+) {
+    let ext_norm = normalize_ext(ext);
+    let raw_trimmed = raw_name.trim();
+    if ext_norm.len() < 2 || raw_trimmed.is_empty() {
+        return;
+    }
+    if let Some(snap) = baselines
+        .iter_mut()
+        .find(|s| s.extension.eq_ignore_ascii_case(&ext_norm))
+    {
+        if snap
+            .values
+            .values()
+            .any(|v| v.trim().eq_ignore_ascii_case(raw_trimmed))
+        {
+            return;
+        }
+        if let Some(free) = ('a'..='z').find(|ch| !snap.values.contains_key(ch)) {
+            snap.values.insert(free, raw_trimmed.to_string());
+            if !snap.mru_list.contains(free) {
+                snap.mru_list.push(free);
+            }
+        }
+    } else {
+        let mut values = BTreeMap::new();
+        values.insert('a', raw_trimmed.to_string());
+        baselines.push(OpenWithListSnapshot {
+            extension: ext_norm,
+            values,
+            mru_list: "a".to_string(),
+        });
+    }
+}
+
+fn normalize_ext(ext: &str) -> String {
+    let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if clean.is_empty() {
+        String::new()
+    } else {
+        format!(".{clean}")
+    }
 }
 
 /// Builds a safe `HKCU`-only change plan without live `OpenWithList` snapshots.
@@ -417,7 +517,13 @@ pub fn evaluate_entry_with_snapshots(
             OpenWithOutcome::Unchanged
         }
         MenuVisibility::Show => {
-            if let (Some(cur_snap), Some(bak_snap)) = (current, backup) {
+            if let Some(bak_snap) = backup {
+                let empty_current = OpenWithListSnapshot {
+                    extension: ext_segment.to_ascii_lowercase(),
+                    values: BTreeMap::new(),
+                    mru_list: String::new(),
+                };
+                let cur_snap = current.unwrap_or(&empty_current);
                 if let Some(restore) = plan_mru_restore(cur_snap, bak_snap, &entry.raw_name) {
                     return OpenWithOutcome::Planned(RegistryAction::RestoreHkcuMruEntry {
                         hkcu_subkey: cur_snap.hkcu_subkey(),
@@ -600,7 +706,9 @@ pub fn apply_hkcu_plan(actions: &[RegistryAction]) -> Result<usize, String> {
                 applied += 1;
             }
             RegistryAction::RemoveHkcuNoOpenWithOverride { hkcu_subkey, .. } => {
-                let Ok(key) = hkcu.open_subkey_with_flags(hkcu_subkey, KEY_SET_VALUE) else {
+                use winreg::enums::KEY_READ;
+                let Ok(key) = hkcu.open_subkey_with_flags(hkcu_subkey, KEY_READ | KEY_SET_VALUE)
+                else {
                     continue;
                 };
                 match key.delete_value("NoOpenWith") {
@@ -612,11 +720,280 @@ pub fn apply_hkcu_plan(actions: &[RegistryAction]) -> Result<usize, String> {
                         ));
                     }
                 }
+                let has_values = key.enum_values().next().is_some();
+                let has_subkeys = key.enum_keys().next().is_some();
+                drop(key);
+                if !has_values && !has_subkeys {
+                    let _ = hkcu.delete_subkey(hkcu_subkey);
+                }
             }
         }
     }
 
     Ok(applied)
+}
+
+/// Plans additional reversible `HKCU\Software\Classes\...\NoOpenWith` overrides for `OpenWith`
+/// entries that Windows also registers via `OpenWithProgids` (e.g. `Word.Document.12`,
+/// `MSEdgePDF`, `AppX...` UWP Photos) or `Applications\<exe>\SupportedTypes` (e.g. `viewrs.exe`).
+///
+/// Without these overrides, deleting only `HKCU\...\FileExts\<ext>\OpenWithList` still leaves
+/// those applications visible in Windows 11's "Open with" submenu.
+#[must_use]
+pub fn plan_open_with_assoc_overrides(entries: &[OpenWithEntry]) -> Vec<RegistryAction> {
+    #[cfg(windows)]
+    {
+        use std::collections::{BTreeMap, HashSet};
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+        use winreg::RegKey;
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+
+        // Map `HKCU` override subkey -> (should_hide, app_label) aggregated across all entries
+        // so a shared ProgID/Application key is hidden if any entry hides it, and unhidden
+        // only once all entries referencing it are visible.
+        let mut desired: BTreeMap<String, (bool, String)> = BTreeMap::new();
+        for entry in entries {
+            if entry.source != ItemSource::Hkcu {
+                continue;
+            }
+            let raw = entry.raw_name.trim();
+            let ext = normalize_ext(&entry.extension);
+            if raw.is_empty() || ext.len() < 2 {
+                continue;
+            }
+            let want_hide = entry.visibility == MenuVisibility::Hide;
+
+            let mut target_keys: HashSet<String> = HashSet::new();
+            for progid in find_matching_progids_for_ext(&hkcu, &hklm, &ext, raw) {
+                if let Some(seg) = sanitize_progid_segment(&progid) {
+                    target_keys.insert(format!("Software\\Classes\\{seg}"));
+                }
+            }
+            if !raw.contains('!') && app_in_static_open_with_list(&hkcu, &hklm, raw, &ext) {
+                if let Some(seg) = sanitize_key_segment(raw) {
+                    target_keys.insert(format!("Software\\Classes\\Applications\\{seg}"));
+                }
+            }
+
+            for subkey in target_keys {
+                let slot = desired
+                    .entry(subkey)
+                    .or_insert_with(|| (false, raw.to_string()));
+                if want_hide {
+                    slot.0 = true;
+                }
+            }
+        }
+
+        let mut actions = Vec::new();
+        for (hkcu_subkey, (want_hide, app_id)) in desired {
+            let has_override = hkcu
+                .open_subkey(&hkcu_subkey)
+                .ok()
+                .is_some_and(|k| k.get_raw_value("NoOpenWith").is_ok());
+            if want_hide && !has_override {
+                actions.push(RegistryAction::WriteHkcuNoOpenWithOverride {
+                    hkcu_subkey,
+                    app_id,
+                });
+            } else if !want_hide && has_override {
+                actions.push(RegistryAction::RemoveHkcuNoOpenWithOverride {
+                    hkcu_subkey,
+                    app_id,
+                });
+            }
+        }
+        actions
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = entries;
+        Vec::new()
+    }
+}
+
+#[cfg(windows)]
+fn extract_command_exe_name(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(pos) = lower.find(".exe") {
+            &trimmed[..pos + 4]
+        } else {
+            trimmed.split_whitespace().next().unwrap_or("")
+        }
+    };
+    let name = std::path::Path::new(candidate.trim())
+        .file_name()
+        .and_then(|n| n.to_str())?
+        .trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(windows)]
+fn read_perceived_type(hkcu: &winreg::RegKey, hklm: &winreg::RegKey, ext: &str) -> Option<String> {
+    let hkcu_ext = format!("Software\\Classes\\{ext}");
+    let hklm_ext = format!("SOFTWARE\\Classes\\{ext}");
+    for (hive, path) in [(hkcu, &hkcu_ext), (hklm, &hklm_ext)] {
+        if let Ok(key) = hive.open_subkey(path) {
+            if let Ok(val) = key.get_value::<String, _>("PerceivedType") {
+                let clean = val.trim();
+                if !clean.is_empty() && sanitize_key_segment(clean).is_some() {
+                    return Some(clean.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn app_in_static_open_with_list(
+    hkcu: &winreg::RegKey,
+    hklm: &winreg::RegKey,
+    raw_exe: &str,
+    ext: &str,
+) -> bool {
+    let Some(exe_seg) = sanitize_key_segment(raw_exe) else {
+        return false;
+    };
+    let mut parents = vec![
+        format!("{ext}\\OpenWithList\\{exe_seg}"),
+        format!("*\\OpenWithList\\{exe_seg}"),
+        format!("SystemFileAssociations\\{ext}\\OpenWithList\\{exe_seg}"),
+    ];
+    if let Some(perceived) = read_perceived_type(hkcu, hklm, ext) {
+        parents.push(format!(
+            "SystemFileAssociations\\{perceived}\\OpenWithList\\{exe_seg}"
+        ));
+    }
+    for rel in &parents {
+        if hkcu
+            .open_subkey(format!("Software\\Classes\\{rel}"))
+            .is_ok()
+            || hklm
+                .open_subkey(format!("SOFTWARE\\Classes\\{rel}"))
+                .is_ok()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn find_matching_progids_for_ext(
+    hkcu: &winreg::RegKey,
+    hklm: &winreg::RegKey,
+    ext: &str,
+    raw_name: &str,
+) -> Vec<String> {
+    use std::collections::HashSet;
+
+    let mut progids: HashSet<String> = HashSet::new();
+    let mut scopes = vec![
+        (
+            hkcu,
+            format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\OpenWithProgids"),
+        ),
+        (hkcu, format!("Software\\Classes\\{ext}\\OpenWithProgids")),
+        (hklm, format!("SOFTWARE\\Classes\\{ext}\\OpenWithProgids")),
+        (hkcu, "Software\\Classes\\*\\OpenWithProgids".to_string()),
+        (hklm, "SOFTWARE\\Classes\\*\\OpenWithProgids".to_string()),
+        (
+            hkcu,
+            format!("Software\\Classes\\SystemFileAssociations\\{ext}\\OpenWithProgids"),
+        ),
+        (
+            hklm,
+            format!("SOFTWARE\\Classes\\SystemFileAssociations\\{ext}\\OpenWithProgids"),
+        ),
+    ];
+    if let Some(perceived) = read_perceived_type(hkcu, hklm, ext) {
+        scopes.push((
+            hkcu,
+            format!("Software\\Classes\\SystemFileAssociations\\{perceived}\\OpenWithProgids"),
+        ));
+        scopes.push((
+            hklm,
+            format!("SOFTWARE\\Classes\\SystemFileAssociations\\{perceived}\\OpenWithProgids"),
+        ));
+    }
+    for (hive, path) in scopes {
+        if let Ok(key) = hive.open_subkey(&path) {
+            let names = key.enum_values().flatten().take(64);
+            for (name, _) in names {
+                if !name.trim().is_empty() {
+                    progids.insert(name);
+                }
+            }
+        }
+    }
+
+    let is_uwp = raw_name.contains('!');
+    let mut matched = Vec::new();
+    for progid in progids {
+        if is_uwp {
+            let hkcu_app = format!("Software\\Classes\\{progid}\\Application");
+            let hklm_app = format!("SOFTWARE\\Classes\\{progid}\\Application");
+            let aumid = hkcu
+                .open_subkey(&hkcu_app)
+                .ok()
+                .and_then(|k| k.get_value::<String, _>("AppUserModelID").ok())
+                .or_else(|| {
+                    hklm.open_subkey(&hklm_app)
+                        .ok()
+                        .and_then(|k| k.get_value::<String, _>("AppUserModelID").ok())
+                });
+            if aumid
+                .as_deref()
+                .is_some_and(|a| a.trim().eq_ignore_ascii_case(raw_name))
+            {
+                matched.push(progid);
+            }
+        } else {
+            let hkcu_cmd = format!("Software\\Classes\\{progid}\\shell\\open\\command");
+            let hklm_cmd = format!("SOFTWARE\\Classes\\{progid}\\shell\\open\\command");
+            let cmd = hkcu
+                .open_subkey(&hkcu_cmd)
+                .ok()
+                .and_then(|k| k.get_value::<String, _>("").ok())
+                .or_else(|| {
+                    hklm.open_subkey(&hklm_cmd)
+                        .ok()
+                        .and_then(|k| k.get_value::<String, _>("").ok())
+                });
+            if cmd
+                .as_deref()
+                .and_then(extract_command_exe_name)
+                .is_some_and(|exe| exe.eq_ignore_ascii_case(raw_name))
+            {
+                matched.push(progid);
+            }
+        }
+    }
+    matched
+}
+
+#[cfg(windows)]
+fn sanitize_progid_segment(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.contains('/')
+        || trimmed.contains("..")
+        || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 /// Non-Windows simulation returning the count of actions that would apply to `HKCU`.
@@ -640,8 +1017,10 @@ fn sanitize_key_segment(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        evaluate_entry, evaluate_entry_with_snapshots, merge_mru_snapshots, parse_open_with_list,
-        plan_mru_hide, plan_mru_restore, plan_open_with_changes, OpenWithOutcome, RegistryAction,
+        ensure_mru_baseline_entry, evaluate_entry, evaluate_entry_with_snapshots,
+        merge_mru_snapshots, parse_open_with_list, plan_mru_hide, plan_mru_restore,
+        plan_open_with_changes, plan_open_with_changes_with_snapshots, OpenWithOutcome,
+        RegistryAction,
     };
     use crate::model::{ItemSource, MenuVisibility, OpenWithEntry, ProtectionInfo};
 
@@ -1002,6 +1381,164 @@ mod tests {
                     app_id: "VendorViewer.exe".to_string(),
                 })
             );
+        }
+    }
+
+    #[test]
+    fn batch_hide_and_batch_restore_same_extension_chain_mru_without_collisions() {
+        let baseline = vec![parse_open_with_list(
+            ".jpg",
+            &[
+                ("a".to_string(), "Photos.exe".to_string()),
+                ("b".to_string(), "viewrs.exe".to_string()),
+                ("c".to_string(), "chrome.exe".to_string()),
+            ],
+            "abc",
+        )];
+        let make_entry = |id: &str, raw: &str, vis: MenuVisibility| OpenWithEntry {
+            id: id.to_string(),
+            raw_name: raw.to_string(),
+            display_zh: raw.to_string(),
+            display_en: raw.to_string(),
+            registry_scope: "OpenWithList".to_string(),
+            extension: ".jpg".to_string(),
+            source: ItemSource::Hkcu,
+            visibility: vis,
+            group_id: None,
+            protection: None,
+            icon_path: None,
+        };
+
+        // Hide TWO entries in the same extension at once.
+        let hide_entries = vec![
+            make_entry("e1", "viewrs.exe", MenuVisibility::Hide),
+            make_entry("e2", "chrome.exe", MenuVisibility::Hide),
+        ];
+        let hide_plan = plan_open_with_changes_with_snapshots(&hide_entries, &baseline, &baseline);
+        assert_eq!(hide_plan.len(), 2);
+        match &hide_plan[0].outcome {
+            OpenWithOutcome::Planned(RegistryAction::HideHkcuMruLetters {
+                letters,
+                new_mru_list,
+                ..
+            }) => {
+                assert_eq!(letters, &vec!['b']);
+                assert_eq!(new_mru_list, "ac");
+            }
+            other => panic!("unexpected first hide action: {other:?}"),
+        }
+        match &hide_plan[1].outcome {
+            OpenWithOutcome::Planned(RegistryAction::HideHkcuMruLetters {
+                letters,
+                new_mru_list,
+                ..
+            }) => {
+                assert_eq!(letters, &vec!['c']);
+                assert_eq!(
+                    new_mru_list, "a",
+                    "second hide must build on first hide's MRUList"
+                );
+            }
+            other => panic!("unexpected second hide action: {other:?}"),
+        }
+
+        // Now restore BOTH entries when current only has slot 'a' (occupied by another app).
+        let current = vec![parse_open_with_list(
+            ".jpg",
+            &[("a".to_string(), "Photos.exe".to_string())],
+            "a",
+        )];
+        let restore_entries = vec![
+            make_entry("e1", "viewrs.exe", MenuVisibility::Show),
+            make_entry("e2", "chrome.exe", MenuVisibility::Show),
+        ];
+        let restore_plan =
+            plan_open_with_changes_with_snapshots(&restore_entries, &current, &baseline);
+        assert_eq!(restore_plan.len(), 2);
+        match (&restore_plan[0].outcome, &restore_plan[1].outcome) {
+            (
+                OpenWithOutcome::Planned(RegistryAction::RestoreHkcuMruEntry {
+                    letter: l1,
+                    new_mru_list: mru1,
+                    ..
+                }),
+                OpenWithOutcome::Planned(RegistryAction::RestoreHkcuMruEntry {
+                    letter: l2,
+                    new_mru_list: mru2,
+                    ..
+                }),
+            ) => {
+                assert_ne!(
+                    l1, l2,
+                    "restored entries must not collide on the same letter"
+                );
+                assert_eq!(mru1, "ab");
+                assert_eq!(mru2, "abc");
+            }
+            other => panic!("unexpected restore plan: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn restore_works_even_when_current_snapshot_is_missing() {
+        let mut baselines = Vec::new();
+        ensure_mru_baseline_entry(&mut baselines, ".png", "viewrs.exe");
+        ensure_mru_baseline_entry(&mut baselines, ".png", "Photos.exe");
+        // Duplicate should be ignored.
+        ensure_mru_baseline_entry(&mut baselines, ".PNG", "VIEWRS.EXE");
+        assert_eq!(baselines.len(), 1);
+        assert_eq!(baselines[0].values.len(), 2);
+
+        let entries = vec![
+            OpenWithEntry {
+                id: "e1".to_string(),
+                raw_name: "viewrs.exe".to_string(),
+                display_zh: "ViewRS".to_string(),
+                display_en: "ViewRS".to_string(),
+                registry_scope: "OpenWithList".to_string(),
+                extension: ".png".to_string(),
+                source: ItemSource::Hkcu,
+                visibility: MenuVisibility::Show,
+                group_id: None,
+                protection: None,
+                icon_path: None,
+            },
+            OpenWithEntry {
+                id: "e2".to_string(),
+                raw_name: "Photos.exe".to_string(),
+                display_zh: "Photos".to_string(),
+                display_en: "Photos".to_string(),
+                registry_scope: "OpenWithList".to_string(),
+                extension: ".png".to_string(),
+                source: ItemSource::Hkcu,
+                visibility: MenuVisibility::Show,
+                group_id: None,
+                protection: None,
+                icon_path: None,
+            },
+        ];
+
+        let plan = plan_open_with_changes_with_snapshots(&entries, &[], &baselines);
+        assert_eq!(plan.len(), 2);
+        match (&plan[0].outcome, &plan[1].outcome) {
+            (
+                OpenWithOutcome::Planned(RegistryAction::RestoreHkcuMruEntry {
+                    letter: l1,
+                    new_mru_list: mru1,
+                    ..
+                }),
+                OpenWithOutcome::Planned(RegistryAction::RestoreHkcuMruEntry {
+                    letter: l2,
+                    new_mru_list: mru2,
+                    ..
+                }),
+            ) => {
+                assert_eq!(*l1, 'a');
+                assert_eq!(*l2, 'b');
+                assert_eq!(mru1, "a");
+                assert_eq!(mru2, "ab");
+            }
+            other => panic!("expected chained restores from empty current, got {other:?}"),
         }
     }
 }

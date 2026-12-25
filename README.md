@@ -59,7 +59,7 @@
 
 ### 备份回滚与设置 / 检查更新
 
-| 完整备份快照与防误触删除 | 外观切换、系统工具与 7 天节流检查更新 |
+| 完整备份快照与防误触删除 | 外观切换、系统工具与应用内一键更新 |
 | :---: | :---: |
 | <img src="docs/images/preview-backups.png" alt="OpenShellMenu 备份与一键回滚弹窗实机截图" width="100%" /> | <img src="docs/images/preview-settings.png" alt="OpenShellMenu 深色设置与检查更新弹窗实机截图" width="100%" /> |
 

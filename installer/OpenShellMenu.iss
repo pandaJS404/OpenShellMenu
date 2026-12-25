@@ -4,7 +4,7 @@
 
 #define MyAppName "OpenShellMenu"
 #ifndef MyAppVersion
-#define MyAppVersion "0.1.4"
+#define MyAppVersion "0.1.5"
 #endif
 #define MyAppPublisher "pandaJS404"
 #define MyAppURL "https://github.com/pandaJS404/OpenShellMenu"
@@ -39,7 +39,7 @@ WizardStyle=modern
 ShowLanguageDialog=no
 LanguageDetectionMethod=none
 CloseApplications=yes
-RestartApplications=no
+RestartApplications=yes
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
 VersionInfoVersion={#MyAppVersion}

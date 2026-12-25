@@ -5,6 +5,24 @@ All notable changes to **OpenShellMenu** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/).
 
+## [0.1.5] - 2026-12-25
+
+### 新增 / Added
+- **应用内一键下载更新与独立更新说明弹窗**：发现新版本时直接弹出居中的更新说明弹窗（展示版本号对比与完整可滚动更新日志，支持在 GitHub API 限流时自动拉取 `CHANGELOG.md` 兜底）；点击「立即下载并更新」可在应用内流式下载（实时进度条）并校验 `SHA256SUMS.txt`，自动识别安装版（静默覆盖升级）与便携版（解压热替换），完成后自动重启新版。
+- **启动 1 分钟后自动检查更新**：改为每次打开软件 60 秒后静默检查一次更新（零启动拖慢），保留设置页「检查更新」手动立即触发。
+
+### 修复 / Fixed
+- **彻底根治「打开方式」读取不一致、隐藏不生效与跨会话恢复失效**：
+  - 扫描源直接对齐 Windows Shell 真实的 `SHAssocEnumHandlers` 推荐列表，补齐通过 `OpenWithProgids` / AppX 注册的程序（如画图、截图工具、WorkBuddy 等）及真实图标，自动清理无效的 `PickerHost.exe` 系统内部残留。
+  - 在 `config.json` 持久化 `open_with_mru_baselines` 恢复基线，修复重开软件后无法恢复历史隐藏项的问题；链式推演同扩展名批量隐藏/恢复的 `MRUList`，杜绝盘符槽位互相覆盖。
+  - 新增可逆的 `HKCU\Software\Classes\<ProgID>\NoOpenWith` 关联覆盖（零 UAC、不破坏默认双击打开）与 `osm-probe.exe --notify-assoc`（`SHChangeNotify(SHCNE_ASSOCCHANGED)`）立即刷新资源管理器缓存。
+- **彻底修复「发送到（SendTo）」等系统内置项关闭不生效**：针对 Windows 11 `shell32.dll` 豁免 `Shell Extensions\Blocked` 的内置 `HKLM` COM 处理器（如 `SendTo`、`CopyAsPathMenu`、`Open With`、`PintoStartScreen`），自动在当前用户 `HKCU` 写入/清除零 UAC 可逆的 `-{CLSID}` 覆盖键，隐藏、恢复与备份回滚即时生效。
+- **修复桌面显卡控制面板等 `IObjectWithSite` 扩展漏检**：`osm-probe.exe` 探测桌面背景时通过 `IShellWindows::FindWindowSW(SWC_DESKTOP)` 向 `IExplorerCommand` 传入真实的桌面站点对象，完整识别如 `AMD Software: Adrenalin Edition` 等桌面专属扩展及其真实标题。
+- **修复差异预览内部 ID 与顶部快捷栏「共享」同步**：差异预览中将 `OpenWith` 关联覆盖解析为真实扩展名与应用名并自动去重；文件/图片顶部快捷栏实时联动 `ModernSharing` 隐藏状态。
+
+### 改进 / Changed
+- **许可证与代码质量**：统一采用标准 `MIT License`；按 Google Rust 风格规范完成全仓库体检，所有子进程加入显式超时保护，临时 PowerShell 脚本改为 UTF-8 BOM 唯一命名文件。
+
 ## [0.1.4] - 2026-12-24
 
 ### 性能优化 / Performance

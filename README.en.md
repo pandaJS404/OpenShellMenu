@@ -59,7 +59,7 @@ Zero Explorer DLL injection · Zero third-party hook engines · Live Windows She
 
 ### Backup Rollback & Settings / Update Checker
 
-| Full Snapshots & Two-Step Safe Delete | Theme, Language, Explorer Tools & 7-Day Update Check |
+| Full Snapshots & Two-Step Safe Delete | Theme, Language, Explorer Tools & In-App Self-Update |
 | :---: | :---: |
 | <img src="docs/images/preview-backups.png" alt="OpenShellMenu Backups modal real screenshot" width="100%" /> | <img src="docs/images/preview-settings.png" alt="OpenShellMenu Dark Settings and Update Checker modal real screenshot" width="100%" /> |
 

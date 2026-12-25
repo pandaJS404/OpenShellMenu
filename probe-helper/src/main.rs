@@ -16,7 +16,7 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
-use windows::core::{Interface, GUID, HSTRING, PCWSTR, PSTR};
+use windows::core::{IUnknown, Interface, GUID, HSTRING, PCWSTR, PSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Com::{
@@ -26,13 +26,18 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Diagnostics::Debug::{
     SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
 };
+use windows::Win32::System::Ole::IObjectWithSite;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     BHID_DataObject, BHID_SFUIObject, FOLDERID_Desktop, IAssocHandler, IContextMenu,
     IExplorerCommand, ILCreateFromPathW, ILFree, IShellExtInit, IShellItem, IShellItemArray,
-    SHAssocEnumHandlers, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem,
-    SHGetDesktopFolder, SHGetKnownFolderPath, ASSOC_FILTER_RECOMMENDED, CMF_EXPLORE, CMF_NORMAL,
-    ECS_DISABLED, ECS_HIDDEN, GCS_VERBW, KNOWN_FOLDER_FLAG,
+    IShellWindows, SHAssocEnumHandlers, SHChangeNotify, SHCreateItemFromIDList,
+    SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem, SHGetDesktopFolder,
+    SHGetKnownFolderPath, ShellWindows, ASSOC_FILTER_RECOMMENDED, CMF_EXPLORE, CMF_NORMAL,
+    CSIDL_DESKTOP, ECS_DISABLED, ECS_HIDDEN, GCS_VERBW, KNOWN_FOLDER_FLAG, SHCNE_ASSOCCHANGED,
+    SHCNF_IDLIST, SWC_DESKTOP, SWFO_NEEDDISPATCH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemInfoW, HMENU, MENUITEMINFOW,
@@ -483,6 +488,24 @@ fn is_process_elevated() -> bool {
     }
 }
 
+/// Queries Windows Explorer's live Desktop shell window (`SWC_DESKTOP`) as an `IUnknown` site
+/// suitable for `IObjectWithSite::SetSite`, so Desktop-only `Directory\Background` extensions
+/// (such as AMD / NVIDIA / Intel GPU control panels) accurately detect the Desktop context.
+///
+/// # Safety
+/// Caller must have initialized COM on the current STA thread.
+unsafe fn get_desktop_shell_site() -> Option<IUnknown> {
+    let shell_windows: IShellWindows =
+        CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER).ok()?;
+    let loc = VARIANT::from(CSIDL_DESKTOP as i32);
+    let empty = VARIANT::default();
+    let mut hwnd = 0i32;
+    let disp = shell_windows
+        .FindWindowSW(&loc, &empty, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)
+        .ok()?;
+    disp.cast::<IUnknown>().ok()
+}
+
 fn probe_explorer_command_json(clsid: &GUID, target_path: &str, is_background: bool) -> String {
     // SAFETY: Isolated probe process; COM is initialized STA on this thread and all
     // returned buffers are released before exit.
@@ -511,6 +534,25 @@ fn probe_explorer_command_json(clsid: &GUID, target_path: &str, is_background: b
                     );
                 }
             };
+
+        // Supply Explorer's genuine Desktop site via `IObjectWithSite::SetSite` on desktop
+        // background probes so extensions that inspect `IShellBrowser` / `IFolderView` (e.g. GPU
+        // control panels) evaluate identically to a real desktop right-click.
+        let bound_site: Option<IObjectWithSite> = if is_background {
+            if let (Ok(ow_site), Some(desktop_site)) =
+                (cmd.cast::<IObjectWithSite>(), get_desktop_shell_site())
+            {
+                if ow_site.SetSite(&desktop_site).is_ok() {
+                    Some(ow_site)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let path_h = HSTRING::from(target_path);
         let item: IShellItem = match SHCreateItemFromParsingName(&path_h, None) {
@@ -550,24 +592,55 @@ fn probe_explorer_command_json(clsid: &GUID, target_path: &str, is_background: b
             })
         };
 
-        // Pass the target `IShellItemArray` first (matching Windows Explorer, which passes the
-        // Desktop folder item on background clicks so Terminal/Bandizip evaluate accurately);
-        // fall back to `None` only if the extension rejects a selection array on background.
-        let title = if is_background {
-            read_title(Some(&array)).or_else(|| read_title(None))
+        // For Desktop background right-clicks, Windows Explorer passes:
+        // 1. The Desktop filesystem folder item (`Some(&array)`) to `Directory\Background` apps
+        //    such as Windows Terminal / Bandizip / VS Code;
+        // 2. The virtual Desktop namespace root PIDL (`SHCreateItemFromIDList(&EMPTY_PIDL)`) to
+        //    Desktop-only `Directory\Background` handlers such as AMD / NVIDIA / Intel GPU panels
+        //    (which intentionally return `ECS_HIDDEN` for regular filesystem folder paths);
+        // 3. `None` to `DesktopBackground` handlers that expect no selection array.
+        let root_desktop_array: Option<IShellItemArray> = if is_background {
+            let empty_pidl = ITEMIDLIST::default();
+            SHCreateItemFromIDList::<IShellItem>(&raw const empty_pidl)
+                .ok()
+                .and_then(|root_item| SHCreateShellItemArrayFromShellItem(&root_item).ok())
         } else {
-            read_title(Some(&array))
+            None
+        };
+
+        let (state_res, best_sel_kind) = if is_background {
+            match cmd.GetState(Some(&array), true) {
+                Ok(flags) if (flags & ECS_HIDDEN.0 as u32) == 0 => (Ok(flags), 0u8),
+                first => {
+                    let root_try = root_desktop_array
+                        .as_ref()
+                        .map(|ra| cmd.GetState(Some(ra), true));
+                    match root_try {
+                        Some(Ok(flags)) if (flags & ECS_HIDDEN.0 as u32) == 0 => (Ok(flags), 1u8),
+                        _ => match cmd.GetState(None, true) {
+                            Ok(flags) if (flags & ECS_HIDDEN.0 as u32) == 0 => (Ok(flags), 2u8),
+                            _ => (first, 0u8),
+                        },
+                    }
+                }
+            }
+        } else {
+            (cmd.GetState(Some(&array), true), 0u8)
+        };
+
+        let title = match best_sel_kind {
+            1 => root_desktop_array
+                .as_ref()
+                .and_then(|ra| read_title(Some(ra)))
+                .or_else(|| read_title(Some(&array)))
+                .or_else(|| read_title(None)),
+            2 => read_title(None).or_else(|| read_title(Some(&array))),
+            _ if is_background => read_title(Some(&array)).or_else(|| read_title(None)),
+            _ => read_title(Some(&array)),
         };
         let titles: Vec<String> = title.iter().cloned().collect();
 
-        let state_res = if is_background {
-            cmd.GetState(Some(&array), true)
-                .or_else(|_| cmd.GetState(None, true))
-        } else {
-            cmd.GetState(Some(&array), true)
-        };
-
-        match state_res {
+        let result_json = match state_res {
             Ok(flags) => {
                 if (flags & ECS_HIDDEN.0 as u32) != 0 {
                     format_probe_json(
@@ -602,7 +675,11 @@ fn probe_explorer_command_json(clsid: &GUID, target_path: &str, is_background: b
                 &[],
                 &format!("GetState failed: {err}"),
             ),
+        };
+        if let Some(ow_site) = bound_site {
+            let _ = ow_site.SetSite(None);
         }
+        result_json
     }
 }
 
@@ -860,6 +937,7 @@ fn main() {
     let mut dump_menu = false;
     let mut batch_scene = false;
     let mut skip_menu_dump = false;
+    let mut notify_assoc = false;
     let mut open_with_exts = String::new();
     let mut kind = String::new();
     let mut clsid_str = String::new();
@@ -875,6 +953,10 @@ fn main() {
             }
             "--skip-menu" => {
                 skip_menu_dump = true;
+                i += 1;
+            }
+            "--notify-assoc" => {
+                notify_assoc = true;
                 i += 1;
             }
             "--open-with" if i + 1 < args.len() => {
@@ -906,6 +988,15 @@ fn main() {
                 i += 1;
             }
         }
+    }
+
+    if notify_assoc {
+        // SAFETY: `SHChangeNotify` with `SHCNE_ASSOCCHANGED | SHCNF_IDLIST` and null pointers
+        // broadcasts a standard Explorer association-cache refresh with no pointer dereference.
+        unsafe {
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+        }
+        return;
     }
 
     // SAFETY: Balanced CoInitializeEx / CoUninitialize around COM probing.

@@ -69,6 +69,8 @@ pub enum ActiveDrawer {
     Backups,
     /// Theme, language, glass effect, elevation, and JSON import/export settings.
     Settings,
+    /// Dedicated release-notes & direct in-app update dialog.
+    Update,
 }
 
 /// Auto-dismissing toast notification shown centered at the top.
@@ -94,13 +96,22 @@ enum PendingBackupDelete {
     All,
 }
 
-/// Async GitHub Releases update-check status.
+/// Async GitHub Releases update-check and in-app self-update status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UpdateCheckState {
     Idle,
     Checking,
     UpToDate(UpdateInfo),
     Available(UpdateInfo),
+    Updating {
+        info: UpdateInfo,
+        percent: Option<u8>,
+        stage: updater::UpdateStage,
+    },
+    UpdateFailed {
+        info: UpdateInfo,
+        error: String,
+    },
     Error(String),
 }
 
@@ -303,6 +314,8 @@ impl OpenShellMenuApp {
         let initial_classic = blocked_reg::ClassicVerbSnapshot::default();
         let initial_shell_new = shell_new_reg::ShellNewSnapshot::default();
 
+        let initial_mru_baselines = initial_config.open_with_mru_baselines.clone();
+
         let app = Self {
             config: initial_config,
             active_scene: SceneFilter::Desktop,
@@ -314,7 +327,7 @@ impl OpenShellMenuApp {
             pending_backup_delete: None,
             update_state: UpdateCheckState::Idle,
             current_mru_snapshots: Vec::new(),
-            original_mru_snapshots: Vec::new(),
+            original_mru_snapshots: initial_mru_baselines,
             cached_blocked_plan: Vec::new(),
             cached_classic_plan: Vec::new(),
             cached_shell_new_plan: Vec::new(),
@@ -374,6 +387,13 @@ impl OpenShellMenuApp {
                         &startup_custom_exts,
                     );
                     let current_mru = capture_mru_for_exts(&startup_exts);
+                    let backup_dir = backup::default_backup_dir();
+                    let backup_mru = backup::list_backups(&backup_dir)
+                        .ok()
+                        .and_then(|list| list.into_iter().next())
+                        .and_then(|entry| backup::restore_backup(&entry.snapshot_dir).ok())
+                        .map(|snap| snap.open_with_snapshots)
+                        .unwrap_or_default();
                     let hkcu_blocked = blocked_reg::read_hkcu_blocked();
                     let classic_snap = blocked_reg::read_classic_verb_snapshot();
                     let shell_new_snap = shell_new_reg::read_shell_new_snapshot();
@@ -384,6 +404,7 @@ impl OpenShellMenuApp {
                     (
                         scan,
                         current_mru,
+                        backup_mru,
                         hkcu_blocked,
                         classic_snap,
                         shell_new_snap,
@@ -393,8 +414,15 @@ impl OpenShellMenuApp {
                 .await;
 
             let _ = this.update(cx, |state, cx| {
-                let (scan, current_mru, hkcu_blocked, classic_snap, shell_new_snap, missing_icons) =
-                    loaded;
+                let (
+                    scan,
+                    current_mru,
+                    backup_mru,
+                    hkcu_blocked,
+                    classic_snap,
+                    shell_new_snap,
+                    missing_icons,
+                ) = loaded;
                 let config = &mut state.config;
                 if !missing_icons.is_empty() {
                     for it in &mut config.items {
@@ -552,12 +580,29 @@ impl OpenShellMenuApp {
                 state.hkcu_blocked_snapshot = hkcu_blocked;
                 state.classic_verb_snapshot = classic_snap;
                 state.shell_new_snapshot = shell_new_snap;
+                openwith_reg::merge_mru_snapshots(&mut state.original_mru_snapshots, &backup_mru);
                 openwith_reg::merge_mru_snapshots(&mut state.original_mru_snapshots, &current_mru);
+                openwith_reg::merge_mru_snapshots(
+                    &mut state.config.open_with_mru_baselines,
+                    &state.original_mru_snapshots,
+                );
                 state.current_mru_snapshots = current_mru;
                 state.is_loading = false;
                 state.mark_config_dirty();
-                state.check_for_updates_async(true, cx);
                 cx.notify();
+            });
+        })
+        .detach();
+
+        // Schedule a one-shot silent background update check 1 minute after launch.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(updater::AUTO_UPDATE_CHECK_DELAY_SECS))
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                if matches!(state.update_state, UpdateCheckState::Idle) {
+                    state.check_for_updates_async(true, cx);
+                }
             });
         })
         .detach();
@@ -566,15 +611,10 @@ impl OpenShellMenuApp {
     }
 
     fn check_for_updates_async(&mut self, silent: bool, cx: &mut Context<Self>) {
-        if matches!(self.update_state, UpdateCheckState::Checking) {
-            return;
-        }
-        if silent
-            && !updater::should_auto_check_update(
-                self.config.last_update_check_ts,
-                chrono::Utc::now().timestamp(),
-            )
-        {
+        if matches!(
+            self.update_state,
+            UpdateCheckState::Checking | UpdateCheckState::Updating { .. }
+        ) {
             return;
         }
         if !silent {
@@ -596,6 +636,9 @@ impl OpenShellMenuApp {
                         app.update_state = UpdateCheckState::Available(info);
                         app.config.last_update_check_ts = Some(chrono::Utc::now().timestamp());
                         app.persist_config_async(cx);
+                        if !silent || app.active_drawer == ActiveDrawer::None {
+                            app.active_drawer = ActiveDrawer::Update;
+                        }
                         if !silent {
                             app.show_toast(notice, cx);
                         }
@@ -622,10 +665,132 @@ impl OpenShellMenuApp {
         .detach();
     }
 
+    fn start_in_app_update(&mut self, info: UpdateInfo, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateCheckState::Updating { .. }) {
+            return;
+        }
+        let lang = self.config.language;
+        self.update_state = UpdateCheckState::Updating {
+            info: info.clone(),
+            percent: Some(0),
+            stage: updater::UpdateStage::Downloading,
+        };
+        cx.notify();
+
+        let progress = std::sync::Arc::new(updater::UpdateProgress::new());
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        // Poll download/verify progress smoothly on the UI loop until the background task ends.
+        let poll_progress = std::sync::Arc::clone(&progress);
+        let poll_done = std::sync::Arc::clone(&done);
+        let poll_info = info.clone();
+        cx.spawn(async move |this, cx| {
+            while !poll_done.load(std::sync::atomic::Ordering::Relaxed) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                if poll_done.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let pct = poll_progress.percent();
+                let stg = poll_progress.stage();
+                let info_snap = poll_info.clone();
+                let _ = this.update(cx, |app, cx| {
+                    if matches!(app.update_state, UpdateCheckState::Updating { .. }) {
+                        app.update_state = UpdateCheckState::Updating {
+                            info: info_snap,
+                            percent: pct,
+                            stage: stg,
+                        };
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+
+        let bg_info = info.clone();
+        let bg_progress = std::sync::Arc::clone(&progress);
+        let bg_done = std::sync::Arc::clone(&done);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let res = updater::download_and_launch_update(&bg_info, &bg_progress);
+                    bg_done.store(true, std::sync::atomic::Ordering::Relaxed);
+                    res
+                })
+                .await;
+
+            match result {
+                Ok(_mode) => {
+                    let _ = this.update(cx, |app, cx| {
+                        let t = i18n::strings(lang);
+                        app.update_state = UpdateCheckState::Updating {
+                            info: info.clone(),
+                            percent: Some(100),
+                            stage: updater::UpdateStage::Installing,
+                        };
+                        app.show_toast(t.update_installing, cx);
+                        cx.notify();
+                    });
+                    cx.background_executor()
+                        .timer(Duration::from_millis(350))
+                        .await;
+                    cx.update(|cx| {
+                        cx.quit();
+                    });
+                }
+                Err(err) => {
+                    let _ = this.update(cx, |app, cx| {
+                        let t = i18n::strings(lang);
+                        app.update_state = UpdateCheckState::UpdateFailed {
+                            info: info.clone(),
+                            error: err.clone(),
+                        };
+                        app.show_error_toast(format!("{}{err}", t.update_apply_failed_prefix), cx);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
     fn open_release_url(&mut self, url: &str, cx: &mut Context<Self>) {
         if let Err(err) = updater::open_url_in_browser(url) {
             self.show_error_toast(err, cx);
             cx.notify();
+        }
+    }
+
+    fn toggle_open_with_visibility(&mut self, oid: &str) {
+        let restored_pair =
+            if let Some(ow) = self.config.open_with_items.iter_mut().find(|e| e.id == oid) {
+                let restoring = ow.visibility == MenuVisibility::Hide;
+                ow.visibility = if restoring {
+                    MenuVisibility::Show
+                } else {
+                    MenuVisibility::Hide
+                };
+                let pair = (restoring && ow.registry_scope.contains("OpenWithList"))
+                    .then(|| (ow.extension.clone(), ow.raw_name.clone()));
+                self.mark_config_dirty();
+                pair
+            } else {
+                None
+            };
+        if let Some((ext, raw_name)) = restored_pair {
+            openwith_reg::ensure_mru_baseline_entry(
+                &mut self.original_mru_snapshots,
+                &ext,
+                &raw_name,
+            );
+            openwith_reg::ensure_mru_baseline_entry(
+                &mut self.config.open_with_mru_baselines,
+                &ext,
+                &raw_name,
+            );
         }
     }
 
@@ -930,11 +1095,18 @@ impl OpenShellMenuApp {
             blocked_reg::plan_classic_verb_changes(&self.config.items, &self.classic_verb_snapshot);
         self.cached_shell_new_plan =
             shell_new_reg::plan_shell_new_changes(&self.config.items, &self.shell_new_snapshot);
-        self.cached_hkcu_plan = Some(openwith_reg::plan_open_with_changes_with_snapshots(
+        let mut hkcu_plan = openwith_reg::plan_open_with_changes_with_snapshots(
             &self.config.open_with_items,
             &self.current_mru_snapshots,
             &self.original_mru_snapshots,
-        ));
+        );
+        for action in openwith_reg::plan_open_with_assoc_overrides(&self.config.open_with_items) {
+            hkcu_plan.push(PlannedOpenWith {
+                id: "ow_assoc_override".to_string(),
+                outcome: OpenWithOutcome::Planned(action),
+            });
+        }
+        self.cached_hkcu_plan = Some(hkcu_plan);
         self.diff_dirty = false;
     }
 
@@ -1138,6 +1310,9 @@ impl OpenShellMenuApp {
                             actions.push(action);
                         }
                     }
+                    actions.extend(openwith_reg::plan_open_with_assoc_overrides(
+                        &config_snapshot.open_with_items,
+                    ));
 
                     let has_any_change = !blocked_changes.is_empty()
                         || !classic_changes.is_empty()
@@ -1173,6 +1348,12 @@ impl OpenShellMenuApp {
                     if let Err(err) = blocked_reg::apply_blocked_changes(&blocked_changes) {
                         return Err(format!("{}{err}", t.err_apply_failed));
                     }
+                    let post_blocked = blocked_reg::read_hkcu_blocked();
+                    let com_overlays_changed =
+                        match blocked_reg::sync_hkcu_com_handler_overlays(&post_blocked) {
+                            Ok(n) => n,
+                            Err(err) => return Err(format!("{}{err}", t.err_apply_failed)),
+                        };
                     if let Err(err) = blocked_reg::apply_classic_verb_changes(&classic_changes) {
                         return Err(format!("{}{err}", t.err_apply_failed));
                     }
@@ -1182,12 +1363,19 @@ impl OpenShellMenuApp {
                     if let Err(err) = openwith_reg::apply_hkcu_plan(&actions) {
                         return Err(format!("{}{err}", t.err_hkcu_update));
                     }
+                    if !actions.is_empty()
+                        || !shell_new_changes.is_empty()
+                        || com_overlays_changed > 0
+                    {
+                        scanner::notify_shell_assoc_changed();
+                    }
 
-                    if let Err(err) = config_io::save_config_file(&config_path, &config_snapshot) {
+                    let mut config_to_save = config_snapshot;
+                    config_to_save.open_with_mru_baselines = merged_baseline.clone();
+                    if let Err(err) = config_io::save_config_file(&config_path, &config_to_save) {
                         return Err(format!("{}{err}", t.err_config_save));
                     }
 
-                    let post_blocked = blocked_reg::read_hkcu_blocked();
                     let post_classic = blocked_reg::read_classic_verb_snapshot();
                     let post_shell_new = shell_new_reg::read_shell_new_snapshot();
                     let backups = backup::list_backups(&backup_dir).unwrap_or_default();
@@ -1217,6 +1405,7 @@ impl OpenShellMenuApp {
                     )) => {
                         app.backups = backups;
                         app.backups_loaded = true;
+                        app.config.open_with_mru_baselines = merged_baseline.clone();
                         app.original_mru_snapshots = merged_baseline;
                         app.current_mru_snapshots = post_mru;
                         app.hkcu_blocked_snapshot = post_blocked;
@@ -1289,15 +1478,45 @@ impl OpenShellMenuApp {
                     )
                     .when_some(
                         match &self.update_state {
-                            UpdateCheckState::Available(info) => Some(info.latest_version.clone()),
+                            UpdateCheckState::Available(info)
+                            | UpdateCheckState::UpdateFailed { info, .. } => {
+                                Some(if self.config.language == Language::ZhCn {
+                                    format!("新版本 v{}", info.latest_version)
+                                } else {
+                                    format!("Update v{}", info.latest_version)
+                                })
+                            }
+                            UpdateCheckState::Updating { percent, stage, .. } => {
+                                Some(match stage {
+                                    updater::UpdateStage::Downloading => match percent {
+                                        Some(p) if self.config.language == Language::ZhCn => {
+                                            format!("下载中 {p}%")
+                                        }
+                                        Some(p) => format!("Downloading {p}%"),
+                                        None if self.config.language == Language::ZhCn => {
+                                            "下载中…".to_string()
+                                        }
+                                        None => "Downloading…".to_string(),
+                                    },
+                                    updater::UpdateStage::Verifying => {
+                                        if self.config.language == Language::ZhCn {
+                                            "校验中…".to_string()
+                                        } else {
+                                            "Verifying…".to_string()
+                                        }
+                                    }
+                                    updater::UpdateStage::Installing => {
+                                        if self.config.language == Language::ZhCn {
+                                            "正在更新…".to_string()
+                                        } else {
+                                            "Updating…".to_string()
+                                        }
+                                    }
+                                })
+                            }
                             _ => None,
                         },
-                        |row, latest| {
-                            let badge = if self.config.language == Language::ZhCn {
-                                format!("新版本 v{latest}")
-                            } else {
-                                format!("Update v{latest}")
-                            };
+                        |row, badge| {
                             row.child(
                                 div()
                                     .id("header-update-pill")
@@ -1312,7 +1531,7 @@ impl OpenShellMenuApp {
                                     .text_color(rgb(palette.accent))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.active_drawer = ActiveDrawer::Settings;
+                                        this.active_drawer = ActiveDrawer::Update;
                                         cx.notify();
                                     }))
                                     .child(badge),
@@ -1990,7 +2209,14 @@ impl OpenShellMenuApp {
                     i18n::toolbar_action_label(self.config.language, ToolbarAction::Rename),
                 ),
             ];
-            if !matches!(self.active_scene, SceneFilter::Dir) {
+            let share_hidden = self.config.items.iter().any(|i| {
+                (i.raw_key.eq_ignore_ascii_case("modernsharing")
+                    || i.probe_clsid.as_deref().is_some_and(|c| {
+                        c.eq_ignore_ascii_case("{E2BF9676-5F8F-435C-97EB-11607A5BEDF7}")
+                    }))
+                    && i.visibility == MenuVisibility::Hide
+            });
+            if !matches!(self.active_scene, SceneFilter::Dir) && !share_hidden {
                 strip_items.push((
                     "assets/ic-share.svg",
                     i18n::toolbar_action_label(self.config.language, ToolbarAction::Share),
@@ -2558,21 +2784,7 @@ impl OpenShellMenuApp {
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(move |this, _, _, cx| {
-                                                    if let Some(ow) = this
-                                                        .config
-                                                        .open_with_items
-                                                        .iter_mut()
-                                                        .find(|e| e.id == oid)
-                                                    {
-                                                        ow.visibility = if ow.visibility
-                                                            == MenuVisibility::Hide
-                                                        {
-                                                            MenuVisibility::Show
-                                                        } else {
-                                                            MenuVisibility::Hide
-                                                        };
-                                                        this.mark_config_dirty();
-                                                    }
+                                                    this.toggle_open_with_visibility(&oid);
                                                     cx.stop_propagation();
                                                     cx.notify();
                                                 }),
@@ -3468,20 +3680,7 @@ impl OpenShellMenuApp {
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, _, _, cx| {
-                                        if let Some(ow) = this
-                                            .config
-                                            .open_with_items
-                                            .iter_mut()
-                                            .find(|e| e.id == oid)
-                                        {
-                                            ow.visibility = if ow.visibility == MenuVisibility::Hide
-                                            {
-                                                MenuVisibility::Show
-                                            } else {
-                                                MenuVisibility::Hide
-                                            };
-                                            this.mark_config_dirty();
-                                        }
+                                        this.toggle_open_with_visibility(&oid);
                                         cx.stop_propagation();
                                         cx.notify();
                                     }),
@@ -3755,38 +3954,90 @@ impl OpenShellMenuApp {
                         .child(blocked_group),
                 );
 
-                // 2. Planned HKCU OpenWith changes
-                let active_hkcu: Vec<(String, String, &'static str, gpui::Rgba, gpui::Rgba)> =
-                    hkcu_plan
+                // 2. Planned HKCU OpenWith changes (deduplicated so MRU + NoOpenWith on the same
+                //    app/extension show one clean human-readable row instead of internal IDs).
+                let mut active_hkcu: Vec<(String, String, &'static str, gpui::Rgba, gpui::Rgba)> =
+                    Vec::new();
+                for planned in hkcu_plan {
+                    let is_restore = matches!(
+                        &planned.outcome,
+                        OpenWithOutcome::Planned(
+                            RegistryAction::RestoreHkcuMruEntry { .. }
+                                | RegistryAction::RemoveHkcuNoOpenWithOverride { .. }
+                        )
+                    );
+                    let is_planned = matches!(&planned.outcome, OpenWithOutcome::Planned(_));
+                    if !is_planned {
+                        continue;
+                    }
+                    let (ext, friendly) = if let Some(entry) = self
+                        .config
+                        .open_with_items
                         .iter()
-                        .filter_map(|planned| {
-                            let (ext, friendly) = self
-                                .config
+                        .find(|e| e.id == planned.id)
+                    {
+                        (
+                            entry.extension.clone(),
+                            scanner::friendly_open_with_display_name(entry, self.config.language),
+                        )
+                    } else if let OpenWithOutcome::Planned(
+                        RegistryAction::WriteHkcuNoOpenWithOverride { app_id, .. }
+                        | RegistryAction::RemoveHkcuNoOpenWithOverride { app_id, .. },
+                    ) = &planned.outcome
+                    {
+                        let target_vis = if is_restore {
+                            MenuVisibility::Show
+                        } else {
+                            MenuVisibility::Hide
+                        };
+                        let matched_entries: Vec<&openshellmenu::model::OpenWithEntry> = self
+                            .config
+                            .open_with_items
+                            .iter()
+                            .filter(|e| {
+                                e.raw_name.eq_ignore_ascii_case(app_id)
+                                    && e.visibility == target_vis
+                            })
+                            .collect();
+                        let fallback_entry = matched_entries.first().copied().or_else(|| {
+                            self.config
                                 .open_with_items
                                 .iter()
-                                .find(|e| e.id == planned.id)
-                                .map(|e| {
-                                    (
-                                        e.extension.clone(),
-                                        scanner::friendly_open_with_name(
-                                            &e.raw_name,
-                                            self.config.language,
-                                        ),
-                                    )
-                                })
-                                .unwrap_or_else(|| (String::new(), planned.id.clone()));
-                            match &planned.outcome {
-                                OpenWithOutcome::Planned(
-                                    RegistryAction::RestoreHkcuMruEntry { .. }
-                                    | RegistryAction::RemoveHkcuNoOpenWithOverride { .. },
-                                ) => Some((ext, friendly, t.diff_action_show, add_fg, add_bg)),
-                                OpenWithOutcome::Planned(_) => {
-                                    Some((ext, friendly, t.diff_action_hide, del_fg, del_bg))
-                                }
-                                OpenWithOutcome::Protected(_) | OpenWithOutcome::Unchanged => None,
-                            }
-                        })
-                        .collect();
+                                .find(|e| e.raw_name.eq_ignore_ascii_case(app_id))
+                        });
+                        let friendly_name = fallback_entry.map_or_else(
+                            || scanner::friendly_open_with_name(app_id, self.config.language),
+                            |e| scanner::friendly_open_with_display_name(e, self.config.language),
+                        );
+                        let mut exts: Vec<String> = matched_entries
+                            .iter()
+                            .map(|e| e.extension.clone())
+                            .collect();
+                        exts.sort();
+                        exts.dedup();
+                        let ext_label = if exts.is_empty() {
+                            fallback_entry
+                                .map(|e| e.extension.clone())
+                                .unwrap_or_default()
+                        } else {
+                            exts.join(" / ")
+                        };
+                        (ext_label, friendly_name)
+                    } else {
+                        (String::new(), planned.id.clone())
+                    };
+                    let (badge, fg, bg) = if is_restore {
+                        (t.diff_action_show, add_fg, add_bg)
+                    } else {
+                        (t.diff_action_hide, del_fg, del_bg)
+                    };
+                    if !active_hkcu
+                        .iter()
+                        .any(|(e, n, b, _, _)| e == &ext && n == &friendly && *b == badge)
+                    {
+                        active_hkcu.push((ext, friendly, badge, fg, bg));
+                    }
+                }
 
                 if !active_hkcu.is_empty() {
                     let h_len = active_hkcu.len();
@@ -4212,6 +4463,9 @@ impl OpenShellMenuApp {
 
                                                                 let post_blocked =
                                                                     blocked_reg::read_hkcu_blocked();
+                                                                let _ = blocked_reg::sync_hkcu_com_handler_overlays(
+                                                                    &post_blocked,
+                                                                );
                                                                 let post_classic = blocked_reg::read_classic_verb_snapshot();
                                                                 let post_shell_new = shell_new_reg::read_shell_new_snapshot();
 
@@ -4272,6 +4526,15 @@ impl OpenShellMenuApp {
                                                                             entry.visibility;
                                                                     }
                                                                 }
+                                                                let assoc_restore = openwith_reg::plan_open_with_assoc_overrides(
+                                                                    &restored_config.open_with_items,
+                                                                );
+                                                                if !assoc_restore.is_empty() {
+                                                                    let _ = openwith_reg::apply_hkcu_plan(
+                                                                        &assoc_restore,
+                                                                    );
+                                                                }
+                                                                scanner::notify_shell_assoc_changed();
                                                                 config_io::save_config_file(
                                                                     &config_path,
                                                                     &restored_config,
@@ -4612,17 +4875,10 @@ impl OpenShellMenuApp {
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(rgb(palette.text_muted))
-                                        .child(if self.config.language == Language::ZhCn {
-                                            format!(
-                                                "OpenShellMenu v{} · 自动检查最多每 7 天一次",
-                                                updater::CURRENT_VERSION
-                                            )
-                                        } else {
-                                            format!(
-                                                "OpenShellMenu v{} · Auto-check at most every 7 days",
-                                                updater::CURRENT_VERSION
-                                            )
-                                        }),
+                                        .child(format!(
+                                            "OpenShellMenu v{}",
+                                            updater::CURRENT_VERSION
+                                        )),
                                 ),
                         )
                         .child(
@@ -4682,7 +4938,9 @@ impl OpenShellMenuApp {
                     }
                     UpdateCheckState::Available(info) => {
                         let release_url = info.html_url.clone();
-                        let installer_url = info.installer_url.clone();
+                        let update_info = info.clone();
+                        let can_direct_update =
+                            info.installer_url.is_some() || info.portable_url.is_some();
                         let notes_lines: Vec<String> = info
                             .release_notes
                             .lines()
@@ -4710,7 +4968,8 @@ impl OpenShellMenuApp {
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
-                                        .when_some(installer_url, |el, url| {
+                                        .when(can_direct_update, |el| {
+                                            let info_for_click = update_info.clone();
                                             el.child(
                                                 div()
                                                     .id("btn-download-latest-setup")
@@ -4723,7 +4982,10 @@ impl OpenShellMenuApp {
                                                     .text_color(rgb(palette.on_accent))
                                                     .cursor_pointer()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.open_release_url(&url, cx);
+                                                        this.start_in_app_update(
+                                                            info_for_click.clone(),
+                                                            cx,
+                                                        );
                                                     }))
                                                     .child(t.btn_download_update),
                                             )
@@ -4744,23 +5006,147 @@ impl OpenShellMenuApp {
                                 .w_full()
                                 .flex()
                                 .flex_col()
-                                .gap(px(3.0))
+                                .gap(px(4.0))
                                 .px(px(10.0))
                                 .py(px(8.0))
                                 .rounded(px(8.0))
                                 .bg(rgb(palette.bg_surface_hover));
-                            for line in notes_lines {
-                                notes_box = notes_box.child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(palette.text_muted))
-                                        .child(line),
-                                );
+                            for line in notes_lines.into_iter().take(8) {
+                                if let Some(heading) = line.strip_prefix("### ") {
+                                    notes_box = notes_box.child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(palette.text_primary))
+                                            .child(heading.to_string()),
+                                    );
+                                } else {
+                                    notes_box = notes_box.child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(palette.text_muted))
+                                            .child(line),
+                                    );
+                                }
                             }
                             detail_col = detail_col.child(notes_box);
                         }
                         about_group =
                             about_group.child(self.cell_row(palette, false).child(detail_col));
+                    }
+                    UpdateCheckState::Updating {
+                        info,
+                        percent,
+                        stage,
+                    } => {
+                        let status_text = match stage {
+                            updater::UpdateStage::Downloading => match percent {
+                                Some(p) => format!("{} ({p}%)", t.update_downloading),
+                                None => t.update_downloading.to_string(),
+                            },
+                            updater::UpdateStage::Verifying => t.update_verifying.to_string(),
+                            updater::UpdateStage::Installing => t.update_installing.to_string(),
+                        };
+                        let fill_pct = match stage {
+                            updater::UpdateStage::Downloading => f32::from(percent.unwrap_or(35)),
+                            updater::UpdateStage::Verifying | updater::UpdateStage::Installing => {
+                                100.0
+                            }
+                        };
+                        let progress_col = div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(palette.text_primary))
+                                            .child(format!(
+                                                "v{} → v{}",
+                                                info.current_version, info.latest_version
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(palette.accent))
+                                            .child(status_text),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(6.0))
+                                    .rounded(px(99.0))
+                                    .bg(rgb(palette.bg_surface_hover))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative(fill_pct / 100.0))
+                                            .rounded(px(99.0))
+                                            .bg(rgb(palette.accent)),
+                                    ),
+                            );
+                        about_group =
+                            about_group.child(self.cell_row(palette, false).child(progress_col));
+                    }
+                    UpdateCheckState::UpdateFailed { info, error } => {
+                        let short_err: String = error.chars().take(120).collect();
+                        let release_url = info.html_url.clone();
+                        let retry_info = info.clone();
+                        let fail_col = div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(palette.danger))
+                                    .child(format!("{}{short_err}", t.update_apply_failed_prefix)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .id("btn-retry-in-app-update")
+                                            .px(px(10.0))
+                                            .py(px(5.0))
+                                            .rounded(px(6.0))
+                                            .bg(rgb(palette.accent))
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(palette.on_accent))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.start_in_app_update(retry_info.clone(), cx);
+                                            }))
+                                            .child(t.btn_retry_update),
+                                    )
+                                    .child(self.header_button(
+                                        "btn-fallback-release-page",
+                                        t.btn_release_page,
+                                        false,
+                                        palette,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.open_release_url(&release_url, cx);
+                                        }),
+                                    )),
+                            );
+                        about_group =
+                            about_group.child(self.cell_row(palette, false).child(fail_col));
                     }
                     UpdateCheckState::Error(err) => {
                         let short_err: String = err.chars().take(120).collect();
@@ -4783,6 +5169,318 @@ impl OpenShellMenuApp {
                     .child(system_group)
                     .child(about_group)
             }
+            ActiveDrawer::Update => {
+                let modal_info = match &self.update_state {
+                    UpdateCheckState::Available(info)
+                    | UpdateCheckState::Updating { info, .. }
+                    | UpdateCheckState::UpdateFailed { info, .. } => Some(info.clone()),
+                    _ => None,
+                };
+                if let Some(info) = modal_info {
+                    let release_url = info.html_url.clone();
+                    let update_info = info.clone();
+                    let can_direct_update =
+                        info.installer_url.is_some() || info.portable_url.is_some();
+                    let notes_lines: Vec<String> = info
+                        .release_notes
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .collect();
+
+                    let hero = div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .px(px(14.0))
+                        .py(px(12.0))
+                        .rounded(px(10.0))
+                        .bg(rgb(palette.bg_surface_hover))
+                        .border_1()
+                        .border_color(rgb(palette.border))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    img("assets/icon.png")
+                                        .w(px(32.0))
+                                        .h(px(32.0))
+                                        .flex_none()
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(14.0))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(rgb(palette.text_primary))
+                                                .child(format!(
+                                                    "OpenShellMenu v{}",
+                                                    info.latest_version
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(palette.text_muted))
+                                                .child(format!(
+                                                    "v{} → v{}",
+                                                    info.current_version, info.latest_version
+                                                )),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(99.0))
+                                .bg(rgba((palette.accent << 8) | 0x22))
+                                .border_1()
+                                .border_color(rgba((palette.accent << 8) | 0x55))
+                                .text_size(px(11.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(palette.accent))
+                                .child(info.tag_name.clone()),
+                        );
+
+                    let mut notes_body = div()
+                        .id("update-notes-scroll")
+                        .w_full()
+                        .max_h(px(260.0))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .px(px(14.0))
+                        .py(px(12.0))
+                        .rounded(px(10.0))
+                        .bg(rgb(palette.bg_surface_hover))
+                        .border_1()
+                        .border_color(rgb(palette.border));
+
+                    if notes_lines.is_empty() {
+                        notes_body = notes_body.child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(rgb(palette.text_muted))
+                                .child(t.update_notes_empty),
+                        );
+                    } else {
+                        for (idx, line) in notes_lines.into_iter().enumerate() {
+                            if let Some(heading) = line.strip_prefix("### ") {
+                                notes_body = notes_body.child(
+                                    div()
+                                        .when(idx > 0, |d| d.pt(px(6.0)))
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(palette.text_primary))
+                                        .child(heading.to_string()),
+                                );
+                            } else if let Some(bullet) =
+                                line.strip_prefix("- ").or_else(|| line.strip_prefix("* "))
+                            {
+                                notes_body = notes_body.child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(7.0))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(px(12.5))
+                                                .text_color(rgb(palette.accent))
+                                                .child("•"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(12.5))
+                                                .text_color(rgb(palette.text_primary))
+                                                .child(bullet.trim().to_string()),
+                                        ),
+                                );
+                            } else {
+                                notes_body = notes_body.child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(palette.text_muted))
+                                        .child(line),
+                                );
+                            }
+                        }
+                    }
+
+                    let mut body = div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(hero)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .px(px(2.0))
+                                        .text_size(px(12.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(palette.text_muted))
+                                        .child(t.update_notes_heading),
+                                )
+                                .child(notes_body),
+                        );
+
+                    match &self.update_state {
+                        UpdateCheckState::Updating { percent, stage, .. } => {
+                            let status_text = match stage {
+                                updater::UpdateStage::Downloading => match percent {
+                                    Some(p) => format!("{} ({p}%)", t.update_downloading),
+                                    None => t.update_downloading.to_string(),
+                                },
+                                updater::UpdateStage::Verifying => t.update_verifying.to_string(),
+                                updater::UpdateStage::Installing => t.update_installing.to_string(),
+                            };
+                            let fill_pct = match stage {
+                                updater::UpdateStage::Downloading => {
+                                    f32::from(percent.unwrap_or(35))
+                                }
+                                updater::UpdateStage::Verifying
+                                | updater::UpdateStage::Installing => 100.0,
+                            };
+                            body = body.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .pt(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(palette.accent))
+                                            .child(status_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .h(px(6.0))
+                                            .rounded(px(99.0))
+                                            .bg(rgb(palette.bg_surface_hover))
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .w(gpui::relative(fill_pct / 100.0))
+                                                    .rounded(px(99.0))
+                                                    .bg(rgb(palette.accent)),
+                                            ),
+                                    ),
+                            );
+                        }
+                        UpdateCheckState::UpdateFailed { error, .. } => {
+                            let short_err: String = error.chars().take(140).collect();
+                            body = body.child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(8.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgba(0xe811_2318))
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(palette.danger))
+                                    .child(format!("{}{short_err}", t.update_apply_failed_prefix)),
+                            );
+                        }
+                        _ => {}
+                    }
+
+                    let is_updating =
+                        matches!(self.update_state, UpdateCheckState::Updating { .. });
+                    let is_failed =
+                        matches!(self.update_state, UpdateCheckState::UpdateFailed { .. });
+                    let primary_label = if is_failed {
+                        t.btn_retry_update
+                    } else {
+                        t.btn_download_update
+                    };
+                    body = body.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(4.0))
+                            .child(self.header_button(
+                                "btn-modal-release-page",
+                                t.btn_release_page,
+                                false,
+                                palette,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_release_url(&release_url, cx);
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(self.header_button(
+                                        "btn-modal-update-later",
+                                        t.btn_update_later,
+                                        false,
+                                        palette,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.active_drawer = ActiveDrawer::None;
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .when(can_direct_update && !is_updating, |el| {
+                                        let info_for_click = update_info.clone();
+                                        el.child(
+                                            div()
+                                                .id("btn-modal-download-update")
+                                                .px(px(14.0))
+                                                .py(px(6.0))
+                                                .rounded(px(6.0))
+                                                .bg(rgb(palette.accent))
+                                                .text_size(px(12.5))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(rgb(palette.on_accent))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.start_in_app_update(
+                                                        info_for_click.clone(),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(primary_label),
+                                        )
+                                    }),
+                            ),
+                    );
+                    body
+                } else {
+                    div()
+                        .py(px(16.0))
+                        .text_size(px(13.0))
+                        .text_color(rgb(palette.text_muted))
+                        .child(t.update_up_to_date)
+                }
+            }
         };
 
         let modal_title = match self.active_drawer {
@@ -4790,6 +5488,7 @@ impl OpenShellMenuApp {
             ActiveDrawer::Diff => t.btn_preview_diff,
             ActiveDrawer::Backups => t.btn_backups,
             ActiveDrawer::Settings => t.btn_settings,
+            ActiveDrawer::Update => t.update_modal_title,
         };
         let modal_width = 520.0;
 

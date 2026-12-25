@@ -491,6 +491,10 @@ pub struct AppConfig {
     /// Unix timestamp (seconds) of the last successful update check for 7-day auto-check throttling.
     #[serde(default)]
     pub last_update_check_ts: Option<i64>,
+    /// Persisted pre-hide `HKCU\...\OpenWithList` MRU snapshots so hidden entries remain
+    /// restorable across app restarts.
+    #[serde(default)]
+    pub open_with_mru_baselines: Vec<crate::openwith_reg::OpenWithListSnapshot>,
 }
 
 impl Default for AppConfig {
@@ -522,6 +526,7 @@ impl Default for AppConfig {
             engine_dir: None,
             backend: MenuBackend::NativeWin11,
             last_update_check_ts: None,
+            open_with_mru_baselines: Vec::new(),
         }
     }
 }

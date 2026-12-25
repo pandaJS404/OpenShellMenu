@@ -1,6 +1,6 @@
 [package]
 name = "openshellmenu"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 authors = ["pandaJS404", "OpenShellMenu Contributors"]
 description = "Pure native Windows 11 context-menu manager built with Rust + GPUI. Zero Explorer DLL injection, live Shell API probing via isolated osm-probe helper."

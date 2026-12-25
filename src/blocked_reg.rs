@@ -27,6 +27,18 @@ const CLASSIC_SHELL_SCOPES: [&str; 7] = [
     "SystemFileAssociations\\.png\\shell",
 ];
 
+#[cfg(windows)]
+const COM_HANDLER_SCOPES: [&str; 8] = [
+    "*\\shellex\\ContextMenuHandlers",
+    "Directory\\shellex\\ContextMenuHandlers",
+    "Directory\\Background\\shellex\\ContextMenuHandlers",
+    "Folder\\shellex\\ContextMenuHandlers",
+    "AllFilesystemObjects\\shellex\\ContextMenuHandlers",
+    "SystemFileAssociations\\image\\shellex\\ContextMenuHandlers",
+    "SystemFileAssociations\\.jpg\\shellex\\ContextMenuHandlers",
+    "SystemFileAssociations\\.png\\shellex\\ContextMenuHandlers",
+];
+
 /// Registry value names that hide or defer a classic `shell` verb in Windows Explorer.
 const CLASSIC_HIDE_FLAGS: [&str; 4] = [
     LEGACY_DISABLE_VALUE,
@@ -202,6 +214,113 @@ pub fn read_hkcu_blocked() -> HashMap<String, String> {
         }
     }
     out
+}
+
+/// Parses an OpenShellMenu `HKCU` COM-handler disable overlay value (`"-{CLSID}"`),
+/// returning the normalized uppercase `{CLSID}` when matched.
+#[must_use]
+pub fn parse_disabled_com_overlay(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix('-')?;
+    normalize_clsid(rest)
+}
+
+/// Synchronizes per-user `HKCU\Software\Classes\<scope>\shellex\ContextMenuHandlers\<handler>`
+/// `"-{CLSID}"` disable overlays against `blocked_clsids` for `HKLM`-registered COM handlers.
+///
+/// Windows 11 ignores `Shell Extensions\Blocked` for several built-in `shell32.dll` handlers
+/// such as `SendTo` (`{7BA4C740-9E81-11CF-99D3-00AA004AE837}`). Writing a reversible per-user
+/// `"-{CLSID}"` default value under `HKCU\Software\Classes\...\ContextMenuHandlers\<name>`
+/// overrides the `HKLM` registration in `HKEY_CLASSES_ROOT` with zero UAC, and deleting that
+/// `HKCU` subkey cleanly restores the `HKLM` handler.
+///
+/// # Errors
+/// Returns an error string if writing or deleting an `HKCU` overlay key fails on Windows.
+pub fn sync_hkcu_com_handler_overlays(
+    blocked_clsids: &HashMap<String, String>,
+) -> Result<usize, String> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+        use winreg::RegKey;
+
+        let blocked_set: HashSet<String> = blocked_clsids
+            .keys()
+            .filter_map(|k| normalize_clsid(k))
+            .collect();
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        let mut changed = 0usize;
+
+        for scope in COM_HANDLER_SCOPES {
+            let hklm_scope = format!("SOFTWARE\\Classes\\{scope}");
+            let Ok(hklm_handlers) = hklm.open_subkey(&hklm_scope) else {
+                continue;
+            };
+            let handler_names = hklm_handlers.enum_keys().flatten().take(64);
+            for handler_name in handler_names {
+                if handler_name.trim().is_empty() || handler_name.contains('\\') {
+                    continue;
+                }
+                let Ok(hklm_sub) = hklm_handlers.open_subkey(&handler_name) else {
+                    continue;
+                };
+                let Ok(default_val) = hklm_sub.get_value::<String, _>("") else {
+                    continue;
+                };
+                let Some(clsid) = normalize_clsid(&default_val) else {
+                    continue;
+                };
+                let hkcu_subpath = format!("Software\\Classes\\{scope}\\{handler_name}");
+                let disabled_marker = format!("-{clsid}");
+
+                if blocked_set.contains(&clsid) {
+                    let existing_val = hkcu
+                        .open_subkey(&hkcu_subpath)
+                        .ok()
+                        .and_then(|k| k.get_value::<String, _>("").ok());
+                    let already_matches = existing_val
+                        .as_deref()
+                        .is_some_and(|v| v.trim().eq_ignore_ascii_case(&disabled_marker));
+                    if already_matches {
+                        continue;
+                    }
+                    // Never clobber an unrelated custom user HKCU COM registration.
+                    let can_write = existing_val.as_deref().is_none_or(|v| {
+                        v.trim().is_empty() || parse_disabled_com_overlay(v).is_some()
+                    });
+                    if can_write {
+                        let (key, _) = hkcu.create_subkey(&hkcu_subpath).map_err(|err| {
+                            format!("failed to create HKCU COM overlay {hkcu_subpath}: {err}")
+                        })?;
+                        key.set_value("", &disabled_marker).map_err(|err| {
+                            format!("failed to write HKCU COM overlay {hkcu_subpath}: {err}")
+                        })?;
+                        changed += 1;
+                    }
+                } else if let Ok(key) = hkcu.open_subkey(&hkcu_subpath) {
+                    let is_our_overlay = key
+                        .get_value::<String, _>("")
+                        .ok()
+                        .and_then(|v| parse_disabled_com_overlay(&v))
+                        .is_some_and(|c| c == clsid);
+                    drop(key);
+                    if is_our_overlay {
+                        hkcu.delete_subkey_all(&hkcu_subpath).map_err(|err| {
+                            format!("failed to remove HKCU COM overlay {hkcu_subpath}: {err}")
+                        })?;
+                        changed += 1;
+                    }
+                }
+            }
+        }
+        Ok(changed)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = blocked_clsids;
+        Ok(0)
+    }
 }
 
 /// Applies planned [`BlockedChange`] operations to `HKCU\...\Shell Extensions\Blocked`.
@@ -939,5 +1058,18 @@ mod tests {
             changes[3].hkcu_subkey,
             "SOFTWARE\\Classes\\Directory\\Background\\shell\\git_gui"
         );
+    }
+
+    #[test]
+    fn parse_disabled_com_overlay_validates_dash_prefixed_clsid() {
+        assert_eq!(
+            super::parse_disabled_com_overlay("-{7ba4c740-9e81-11cf-99d3-00aa004ae837}").as_deref(),
+            Some("{7BA4C740-9E81-11CF-99D3-00AA004AE837}")
+        );
+        assert_eq!(
+            super::parse_disabled_com_overlay("{7BA4C740-9E81-11CF-99D3-00AA004AE837}"),
+            None
+        );
+        assert_eq!(super::parse_disabled_com_overlay("-not-a-guid"), None);
     }
 }

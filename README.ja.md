@@ -59,7 +59,7 @@ Explorer DLL インジェクションゼロ · サードパーティ製フック
 
 ### バックアップ復元 & 設定 / アップデート確認
 
-| フルスナップショットと 2 段階削除確認 | テーマ切替・システム操作・7 日間隔アップデート確認 |
+| フルスナップショットと 2 段階削除確認 | テーマ切替・システム操作・アプリ内ワンクリック更新 |
 | :---: | :---: |
 | <img src="docs/images/preview-backups.png" alt="OpenShellMenu バックアップ復元ダイアログ実機スクリーンショット" width="100%" /> | <img src="docs/images/preview-settings.png" alt="OpenShellMenu 設定・アップデート確認ダイアログ実機スクリーンショット" width="100%" /> |
 
