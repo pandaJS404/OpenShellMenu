@@ -8,7 +8,7 @@ repository = "https://github.com/pandaJS404/OpenShellMenu"
 readme = "README.md"
 keywords = ["windows11", "context-menu", "explorer", "gpui", "registry"]
 categories = ["os::windows-apis", "config", "gui"]
-license-file = "LICENSE"
+license = "MIT"
 publish = false
 
 [features]

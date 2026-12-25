@@ -13,7 +13,7 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4?logo=windows11&logoColor=white)](https://github.com/pandaJS404/OpenShellMenu/releases)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Unsafe](https://img.shields.io/badge/main%20crate-forbid(unsafe)-2E7D32)](#架构设计)
-[![License](https://img.shields.io/badge/license-MITNC--1.0-blue)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [**简体中文**](README.md) · [**繁體中文**](README.zh-TW.md) · [**English**](README.en.md) · [**日本語**](README.ja.md)
 
@@ -178,4 +178,4 @@ Copy-Item -LiteralPath probe-helper\target\release\osm-probe.exe -Destination ta
 
 ## 许可协议
 
-本项目采用 `MITNC-1.0` 协议开源，详见 [LICENSE](LICENSE)。
+本项目采用 `MIT` 协议开源，详见 [LICENSE](LICENSE)。

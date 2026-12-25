@@ -5,7 +5,7 @@ edition = "2021"
 authors = ["pandaJS404", "OpenShellMenu Contributors"]
 description = "Isolated out-of-process Windows Shell & COM runtime visibility probe helper for OpenShellMenu."
 repository = "https://github.com/pandaJS404/OpenShellMenu"
-license-file = "../LICENSE"
+license = "MIT"
 publish = false
 
 [dependencies]

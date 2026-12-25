@@ -13,7 +13,7 @@ Zero Explorer DLL injection · Zero third-party hook engines · Live Windows She
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4?logo=windows11&logoColor=white)](https://github.com/pandaJS404/OpenShellMenu/releases)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Unsafe](https://img.shields.io/badge/main%20crate-forbid(unsafe)-2E7D32)](#architecture)
-[![License](https://img.shields.io/badge/license-MITNC--1.0-blue)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [**简体中文**](README.md) · [**繁體中文**](README.zh-TW.md) · [**English**](README.en.md) · [**日本語**](README.ja.md)
 
@@ -178,4 +178,4 @@ Copy-Item -LiteralPath probe-helper\target\release\osm-probe.exe -Destination ta
 
 ## License
 
-Licensed under `MITNC-1.0`. See [LICENSE](LICENSE).
+Licensed under the `MIT` License. See [LICENSE](LICENSE).
